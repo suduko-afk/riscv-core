@@ -15,6 +15,14 @@ async def start(dut):
     dut.raddr1.value = 0
     dut.raddr2.value = 0
     await Timer(1, "ns")
+    # The DUT keeps its state between tests, so clear it first.
+    for i in range(1, 32):
+        dut.we.value = 1
+        dut.waddr.value = i
+        dut.wdata.value = 0
+        await RisingEdge(dut.clk)
+    dut.we.value = 0
+    await Timer(1, "ns")
     return [0] * 32  # golden model: register contents
 
 
