@@ -4,3 +4,4 @@ __pycache__/
 *.vcd
 *.fst
 obj_dir/
+sw/build/

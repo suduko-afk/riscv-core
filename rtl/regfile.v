@@ -1,9 +1,11 @@
-// RV32I register file: 2 read ports (combinational), 1 write port (clocked).
-// x0 is hard-wired to zero. Same-cycle write-through: if a register is being
-// written and read in the same cycle, the read returns the new value
-// (this is what the 5-stage pipeline needs later, WB -> ID).
+// RV32I register file: 2 combinational read ports, 1 clocked write port.
+// x0 is hard-wired to zero.
+// BYPASS=1: same-cycle write-through (needed by the 5-stage pipeline, WB->ID)
+// BYPASS=0: reads return the old value (needed by the single-cycle core,
+//           otherwise "addi x1,x1,1" would form a combinational loop)
 module regfile #(
-    parameter XLEN = 32
+    parameter XLEN   = 32,
+    parameter BYPASS = 1
 ) (
     input  wire            clk,
     input  wire            we,
@@ -26,8 +28,15 @@ module regfile #(
             regs[waddr] <= wdata;
     end
 
-    assign rdata1 = (raddr1 == 5'd0)         ? {XLEN{1'b0}} :
-                    (we && waddr == raddr1)  ? wdata        : regs[raddr1];
-    assign rdata2 = (raddr2 == 5'd0)         ? {XLEN{1'b0}} :
-                    (we && waddr == raddr2)  ? wdata        : regs[raddr2];
+    generate
+        if (BYPASS != 0) begin : g_bypass
+            assign rdata1 = (raddr1 == 5'd0)        ? {XLEN{1'b0}} :
+                            (we && waddr == raddr1) ? wdata        : regs[raddr1];
+            assign rdata2 = (raddr2 == 5'd0)        ? {XLEN{1'b0}} :
+                            (we && waddr == raddr2) ? wdata        : regs[raddr2];
+        end else begin : g_plain
+            assign rdata1 = (raddr1 == 5'd0) ? {XLEN{1'b0}} : regs[raddr1];
+            assign rdata2 = (raddr2 == 5'd0) ? {XLEN{1'b0}} : regs[raddr2];
+        end
+    endgenerate
 endmodule
