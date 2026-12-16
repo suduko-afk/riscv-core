@@ -5,3 +5,4 @@ __pycache__/
 *.fst
 obj_dir/
 sw/build/
+*.zip
