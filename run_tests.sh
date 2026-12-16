@@ -51,4 +51,34 @@ for s in sw/tests/*.S sw/c/*.c sw/demo/*.S; do
     esac
 done
 
+# Official riscv-tests rv32ui suite on every SoC, checked against the ISA model.
+# Skipped on purpose: fence_i (needs Zifencei) and ma_data (misaligned
+# accesses trap by design, see docs/spec.md).
+RVT=${RISCV_TESTS:-$HOME/riscv-tests}
+if [ -d "$RVT/isa/rv32ui" ]; then
+    rvtests=$(ls "$RVT"/isa/rv32ui/*.S | xargs -n1 basename | sed 's/\.S$//' | grep -vx -e fence_i -e ma_data)
+    for t in $rvtests; do
+        rm -f "sw/build/rv32ui-$t.hex"
+        if ! sw/build_rvtest.sh "$t" > "sw/build/rv32ui-$t.log" 2>&1; then
+            echo "rv32ui $t: BUILD FAILED"; tail -3 "sw/build/rv32ui-$t.log"; fail=1
+        fi
+    done
+    for soc in $SOCS; do
+        pass=0; total=0
+        for t in $rvtests; do
+            [ -f "sw/build/rv32ui-$t.hex" ] || continue
+            total=$((total + 1)); rm -f tb/results.xml
+            res=$(make -C tb BLOCK=$soc HEX="$PWD/sw/build/rv32ui-$t.hex" 2>&1 | strip)
+            if echo "$res" | grep -q "FAIL=0"; then pass=$((pass + 1))
+            else
+                echo "rv32ui $t on $soc FAILED:"
+                echo "$res" | grep -E "differs|core :|model:|trap|reported|timeout" | head -4; fail=1
+            fi
+        done
+        printf "%-16s %-18s %s\n" "rv32ui suite" "$soc" "$pass/$total passed"
+    done
+else
+    echo "rv32ui suite: SKIPPED ($RVT not found)"; fail=1
+fi
+
 if [ $fail -eq 0 ]; then echo "ALL GREEN"; else echo "SOMETHING FAILED"; fi
