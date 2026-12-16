@@ -1,0 +1,49 @@
+/* verilator lint_off UNUSEDSIGNAL */
+// Same as soc_sc, but with the 5-stage pipelined core.
+// RAM at 0x0000_0000 (16 KB). A store to 0x1000_0000 (the UART TXDATA address
+// in the spec) is captured in `result` and sets `done`: test programs use it
+// to report 1 = pass, or (source line << 1) | 1 = fail.
+module soc_pipe #(
+    parameter HAZARD_UNIT = 1
+) (
+    input  wire        clk,
+    input  wire        rst,
+    output reg         done,
+    output reg  [31:0] result,
+    output wire [31:0] dbg_pc,
+    output wire        trap
+);
+    wire [31:0] imem_addr, imem_rdata, dmem_addr, dmem_wdata, dmem_rdata;
+    wire [3:0]  dmem_wstrb;
+    wire        dmem_re;
+
+    core_pipe #(.HAZARD_UNIT(HAZARD_UNIT)) u_core (
+        .clk(clk), .rst(rst),
+        .imem_addr(imem_addr), .imem_rdata(imem_rdata),
+        .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata), .dmem_wstrb(dmem_wstrb),
+        .dmem_re(dmem_re), .dmem_rdata(dmem_rdata), .trap(trap)
+    );
+
+    wire       in_ram     = (dmem_addr[31:14] == 18'd0);
+    wire [3:0] ram_wstrb  = in_ram ? dmem_wstrb : 4'b0000;
+
+    ram #(.WORDS(4096)) u_ram (
+        .clk(clk),
+        .iaddr(imem_addr), .irdata(imem_rdata),
+        .daddr(dmem_addr), .dwdata(dmem_wdata), .dwstrb(ram_wstrb),
+        .drdata(dmem_rdata)
+    );
+
+    wire tohost_we = (dmem_wstrb != 4'b0000) && (dmem_addr == 32'h1000_0000);
+    always @(posedge clk) begin
+        if (rst) begin
+            done   <= 1'b0;
+            result <= 32'd0;
+        end else if (tohost_we && !done) begin
+            done   <= 1'b1;
+            result <= dmem_wdata;
+        end
+    end
+
+    assign dbg_pc = imem_addr;
+endmodule
