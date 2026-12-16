@@ -226,4 +226,68 @@ module core_pipe #(
             wb_value  <= mem_value;
         end
     end
+
+`ifdef ASSERTIONS
+    // =====================================================================
+    // Assertions: SystemVerilog immediate assertions, checked at every clock
+    // edge in every simulation (the tb Makefile defines ASSERTIONS). A failure
+    // stops the simulation with $fatal. p_* = the value one cycle earlier.
+    // =====================================================================
+    reg        p_ok, p_load_use, p_flush;
+    reg [31:0] p_pc, p_id_pc, p_id_instr, p_target;
+    always @(posedge clk) begin
+        p_ok       <= !rst;
+        p_load_use <= load_use;
+        p_flush    <= flush;
+        p_pc       <= pc;
+        p_id_pc    <= id_pc;
+        p_id_instr <= id_instr;
+        p_target   <= ex_target;
+    end
+
+    always @(posedge clk) begin
+        if (!rst) begin
+            // x0 always reads as 0: from the register file (even while WB
+            // writes x0 through the bypass) and through the forwarding muxes.
+            if (id_valid) begin
+                assert (id_rs1 != 5'd0 || rf_rdata1 == 32'd0)
+                    else $fatal(1, "SVA: x0 read as %h (rs1, pc %h)", rf_rdata1, id_pc);
+                assert (id_rs2 != 5'd0 || rf_rdata2 == 32'd0)
+                    else $fatal(1, "SVA: x0 read as %h (rs2, pc %h)", rf_rdata2, id_pc);
+            end
+            if (ex_valid) begin
+                assert (ex_rs1 != 5'd0 || fwd_a == 32'd0)
+                    else $fatal(1, "SVA: x0 forwarded as %h (rs1, pc %h)", fwd_a, ex_pc);
+                assert (ex_rs2 != 5'd0 || fwd_b == 32'd0)
+                    else $fatal(1, "SVA: x0 forwarded as %h (rs2, pc %h)", fwd_b, ex_pc);
+            end
+            // A stall and a redirect never happen together (only one is in EX).
+            assert (!(load_use && redirect))
+                else $fatal(1, "SVA: load-use stall and redirect in the same cycle");
+            // Bubbles have no side effects; fetch is always word-aligned.
+            assert (mem_valid || (dmem_wstrb == 4'b0000 && !dmem_re))
+                else $fatal(1, "SVA: memory access from a bubble");
+            assert (wb_valid || !rf_we)
+                else $fatal(1, "SVA: register write from a bubble");
+            assert (pc[1:0] == 2'b00)
+                else $fatal(1, "SVA: misaligned fetch address %h", pc);
+        end
+        if (!rst && p_ok) begin
+            // A stalled stage holds its value, and a bubble goes into EX.
+            if (p_load_use) begin
+                assert (pc == p_pc && id_pc == p_id_pc && id_instr == p_id_instr)
+                    else $fatal(1, "SVA: IF/ID changed during a load-use stall (pc %h)", p_id_pc);
+                assert (!ex_valid)
+                    else $fatal(1, "SVA: no bubble in EX after a load-use stall (pc %h)", p_id_pc);
+            end
+            // A taken branch/jump empties IF and ID and fetches its target next.
+            if (p_flush) begin
+                assert (!id_valid && !ex_valid)
+                    else $fatal(1, "SVA: wrong-path instruction survived a flush");
+                assert (pc == p_target)
+                    else $fatal(1, "SVA: fetched %h after a jump to %h", pc, p_target);
+            end
+        end
+    end
+`endif
 endmodule

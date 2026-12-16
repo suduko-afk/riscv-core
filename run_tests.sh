@@ -12,7 +12,7 @@ fail=0
 strip() { sed 's/\x1b\[[0-9;]*m//g'; }
 
 for f in rtl/*.v; do
-    out=$(verilator --lint-only -Wall -Irtl "$f" 2>&1 | grep -E "%Warning|%Error")
+    out=$(verilator --lint-only -Wall -Irtl -DASSERTIONS "$f" 2>&1 | grep -E "%Warning|%Error")
     if [ -n "$out" ]; then echo "LINT FAIL $f"; echo "$out"; fail=1
     else echo "lint ok $f"; fi
 done
@@ -34,7 +34,7 @@ run() {
     cpi=$(echo "$res" | grep -oE "CPI [0-9.]+")
     printf "%-16s %-18s %s  %s\n" "$1" "$3 $4" "${line:-did not run}" "$cpi"
     case "$line" in *"FAIL=0"*) ;; *)
-        echo "$res" | grep -E "Error|differs|core :|model:|trap|timeout" | head -6; fail=1 ;; esac
+        echo "$res" | grep -E "SVA|Error|differs|core :|model:|trap|timeout" | head -6; fail=1 ;; esac
 }
 
 mkdir -p sw/build
@@ -72,7 +72,7 @@ if [ -d "$RVT/isa/rv32ui" ]; then
             if echo "$res" | grep -q "FAIL=0"; then pass=$((pass + 1))
             else
                 echo "rv32ui $t on $soc FAILED:"
-                echo "$res" | grep -E "differs|core :|model:|trap|reported|timeout" | head -4; fail=1
+                echo "$res" | grep -E "SVA|differs|core :|model:|trap|reported|timeout" | head -4; fail=1
             fi
         done
         printf "%-16s %-18s %s\n" "rv32ui suite" "$soc" "$pass/$total passed"

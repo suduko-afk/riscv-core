@@ -4,6 +4,7 @@ Every register write the core makes (pc, rd, value) must equal the model's,
 in the same order. The first difference fails the test and names the
 instruction. Used by test_soc_sc.py and test_soc_pipe.py.
 """
+import json
 import os
 import sys
 from pathlib import Path
@@ -59,9 +60,11 @@ def save_traces(prog, got, expected):
     prog.with_suffix(".iss.trace").write_text(format_trace(expected))
 
 
-async def run_and_compare(dut, rf_write, trap_pc):
+async def run_and_compare(dut, rf_write, trap_pc, events=None):
     """rf_write(core) -> (pc, rd, value) of the register write that lands at the
-    next rising edge, or None. trap_pc(core) -> pc of a trapping instruction."""
+    next rising edge, or None. trap_pc(core) -> pc of a trapping instruction.
+    events(core) -> {name: 0/1} for this cycle (e.g. stalls); counted for the
+    CPI table and saved to sw/build/<prog>.<soc>.perf.json."""
     prog = hex_path()
 
     # 1. Run the golden model first: it gives the expected register writes.
@@ -82,12 +85,16 @@ async def run_and_compare(dut, rf_write, trap_pc):
 
     core = dut.u_core
     got = []
+    counts = {}
     for cycle in range(timeout):
         # Mid-cycle: all signals have settled, and the register write we
         # see now lands at the next rising edge.
         await FallingEdge(dut.clk)
         if val(dut.done):
             break
+        if events:
+            for name, on in events(core).items():
+                counts[name] = counts.get(name, 0) + (1 if on else 0)
         if val(dut.trap) != 0:
             pc = trap_pc(core)
             save_traces(prog, got, expected)
@@ -117,5 +124,8 @@ async def run_and_compare(dut, rf_write, trap_pc):
         f"core made {len(got)} register writes, model made {len(expected)}")
     assert res == ref_result, f"core reported {hx(res)}, model reported {ref_result:#x}"
     assert res == 1, f"program reported FAIL: code / source line {res >> 1} (tohost={res:#x})"
+    perf = {"program": prog.stem, "soc": dut._name, "instructions": ref.count,
+            "cycles": cycle, **counts}
+    prog.with_name(f"{prog.stem}.{dut._name}.perf.json").write_text(json.dumps(perf) + "\n")
     dut._log.info(f"PASS: {len(got)} register writes match the ISA model; "
                   f"{ref.count} instructions in {cycle} cycles (CPI {cycle / ref.count:.2f})")

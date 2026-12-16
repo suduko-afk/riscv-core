@@ -15,4 +15,5 @@ endif
 ifneq ($(HAZARD),)
 COMPILE_ARGS += -P$(BLOCK).HAZARD_UNIT=$(HAZARD)
 endif
+COMPILE_ARGS += -DASSERTIONS
 include $(shell cocotb-config --makefiles)/Makefile.sim

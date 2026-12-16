@@ -12,6 +12,12 @@ def rf_write(core):
     return None
 
 
+def events(core):
+    # Counted every cycle for the CPI table: a load-use stall costs 1 cycle,
+    # a taken branch/jump (flush) costs 2.
+    return {"load_use_stalls": val(core.load_use), "taken_branches_jumps": val(core.flush)}
+
+
 @cocotb.test()
 async def run_program(dut):
-    await run_and_compare(dut, rf_write, lambda core: val(core.mem_pc))
+    await run_and_compare(dut, rf_write, lambda core: val(core.mem_pc), events)
