@@ -14,7 +14,10 @@ import sys
 XLEN = 32
 MASK = (1 << XLEN) - 1
 RAM_BYTES = 16 * 1024
-TOHOST = 0x1000_0000
+TOHOST = 0x1000_2000         # test finisher: 1 = pass, (n << 1) | 1 = fail
+UART_TX = 0x1000_0000        # write: send the low byte
+UART_STATUS = 0x1000_0004    # read: bit 0 = busy (always 0 here: the model is instant)
+GPIO = 0x1000_1000           # 8-bit output register, read/write
 RESET_PC = 0x0000_0000
 
 
@@ -76,6 +79,8 @@ class RV32I:
         self.trace = []      # (pc, rd, value) for every register write
         self.count = 0       # instructions retired
         self.tohost = None
+        self.uart = bytearray()  # everything the program sent to the UART
+        self.gpio = 0
 
     # ---- memory ----------------------------------------------------------
     def _check(self, addr, size, what):
@@ -85,6 +90,12 @@ class RV32I:
             raise Trap(f"{what} outside RAM at {addr:#010x} (pc {self.pc:#010x})")
 
     def load(self, addr, size, is_signed):
+        if addr >= RAM_BYTES:                       # memory-mapped I/O
+            word = {UART_STATUS: 0, GPIO: self.gpio}.get(addr & ~3)
+            if word is None or addr % size:
+                raise Trap(f"load from unmapped address {addr:#010x} (pc {self.pc:#010x})")
+            v = (word >> (8 * (addr & 3))) & ((1 << 8 * size) - 1)
+            return sext(v, 8 * size) & MASK if is_signed else v
         self._check(addr, size, "load")
         v = int.from_bytes(self.mem[addr:addr + size], "little")
         return sext(v, 8 * size) & MASK if is_signed else v
@@ -93,6 +104,12 @@ class RV32I:
         value &= (1 << 8 * size) - 1
         if addr == TOHOST:
             self.tohost = value
+            return
+        if addr == UART_TX:
+            self.uart.append(value & 0xFF)
+            return
+        if addr == GPIO:
+            self.gpio = value & 0xFF
             return
         self._check(addr, size, "store")
         self.mem[addr:addr + size] = value.to_bytes(size, "little")
@@ -201,6 +218,8 @@ def main():
                 f.write(format_trace(cpu.trace))
 
     info = f"{cpu.count} instructions, {len(cpu.trace)} register writes"
+    if cpu.uart:
+        print("UART: " + cpu.uart.decode(errors="replace").rstrip("\n"))
     if tohost == 1:
         print(f"ISS PASS: {info}")
     else:

@@ -38,6 +38,7 @@ From Phase 4, the cache-to-memory side uses valid/ready handshakes
 | 0x1000_0000 | UART TXDATA (write a byte) |
 | 0x1000_0004 | UART STATUS (bit 0 = busy, read-only) |
 | 0x1000_1000 | GPIO output register |
+| 0x1000_2000 | Test finisher ("tohost", simulation only): 1 = pass, anything else = fail |
 
 ## Latency and throughput targets
 - Phase 1 (single-cycle): CPI = 1

@@ -1,6 +1,6 @@
 /* verilator lint_off UNUSEDSIGNAL */
-// RAM at 0x0000_0000 (16 KB). A store to 0x1000_0000 (the UART TXDATA address
-// in the spec) is captured in `result` and sets `done`: test programs use it
+// RAM at 0x0000_0000 (16 KB). A store to 0x1000_2000 (the test finisher,
+// see docs/spec.md) is captured in `result` and sets `done`: test programs use it
 // to report 1 = pass, or (source line << 1) | 1 = fail.
 module soc_sc (
     input  wire        clk,
@@ -31,7 +31,7 @@ module soc_sc (
         .drdata(dmem_rdata)
     );
 
-    wire tohost_we = (dmem_wstrb != 4'b0000) && (dmem_addr == 32'h1000_0000);
+    wire tohost_we = (dmem_wstrb != 4'b0000) && (dmem_addr == 32'h1000_2000);
     always @(posedge clk) begin
         if (rst) begin
             done   <= 1'b0;

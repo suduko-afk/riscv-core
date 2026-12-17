@@ -1,7 +1,7 @@
 /* verilator lint_off UNUSEDSIGNAL */
 // Phase 4 SoC: pipelined core + I-cache + D-cache + slow main memory.
 // Addresses below 16 KB go through the caches to mem_model. A store to
-// 0x1000_0000 (uncached) is captured in `result` and sets `done`: test
+// 0x1000_2000 (uncached) is captured in `result` and sets `done`: test
 // programs use it to report 1 = pass, or (source line << 1) | 1 = fail.
 module soc_cache #(
     parameter HAZARD_UNIT  = 1,
@@ -70,7 +70,7 @@ module soc_cache #(
 
     // ---- test result register ("tohost") ----
     wire tohost_we = dmem_req && !in_ram && (dmem_wstrb != 4'b0000) &&
-                     (dmem_addr == 32'h1000_0000);
+                     (dmem_addr == 32'h1000_2000);
     always @(posedge clk) begin
         if (rst) begin
             done   <= 1'b0;

@@ -6,7 +6,7 @@ n=$(basename "$1" .c); mkdir -p "$OUT"
 ${P}gcc -march=rv32i -mabi=ilp32 -O2 -Wall -Wextra \
     -ffreestanding -nostdlib -nostartfiles -fno-builtin \
     -fno-tree-loop-distribute-patterns -fno-asynchronous-unwind-tables \
-    -mno-relax -Wl,--no-warn-rwx-segments -T "$SW/link.ld" -o "$OUT/$n.elf" "$SW/crt0.S" "$1"
+    -mno-relax -Wl,--no-warn-rwx-segments -I "$SW/include" -T "$SW/link.ld" -o "$OUT/$n.elf" "$SW/crt0.S" "$1"
 ${P}objdump -d "$OUT/$n.elf" > "$OUT/$n.dis"
 ${P}objcopy -O binary "$OUT/$n.elf" "$OUT/$n.bin"
 python3 -c '

@@ -7,7 +7,7 @@
 #   4. run the NOP demos (sw/demo/*.S) on the pipeline with the hazard unit OFF
 # Prints one line each and ends with ALL GREEN or SOMETHING FAILED.
 cd "$(dirname "$0")"
-SOCS="soc_sc soc_pipe soc_cache"
+SOCS="soc_sc soc_pipe soc_cache soc_top"
 fail=0
 strip() { sed 's/\x1b\[[0-9;]*m//g'; }
 
@@ -33,12 +33,13 @@ run() {
     line=$(echo "$res" | grep "TESTS=" | tr -d '*' | awk '{print $1,$2,$3,$4}')
     cpi=$(echo "$res" | grep -oE "CPI [0-9.]+")
     printf "%-16s %-18s %s  %s\n" "$1" "$3 $4" "${line:-did not run}" "$cpi"
+    echo "$res" | grep -o "UART: .*" | sed 's/^/                 /' 
     case "$line" in *"FAIL=0"*) ;; *)
-        echo "$res" | grep -E "SVA|Error|differs|core :|model:|trap|timeout" | head -6; fail=1 ;; esac
+        echo "$res" | grep -E "SVA|Error|differs|core :|model:|trap|timeout|UART|GPIO" | head -6; fail=1 ;; esac
 }
 
 mkdir -p sw/build
-for s in sw/tests/*.S sw/c/*.c sw/demo/*.S; do
+for s in sw/tests/*.S sw/c/*.c sw/io/*.c sw/demo/*.S; do
     [ -e "$s" ] || continue
     n=$(basename "${s%.*}")
     case "$s" in *.c) build=sw/build_c.sh; kind=c ;; *) build=sw/build.sh; kind=asm ;; esac
@@ -47,6 +48,7 @@ for s in sw/tests/*.S sw/c/*.c sw/demo/*.S; do
     fi
     case "$s" in
         sw/demo/*) run "demo $n" "sw/build/$n.hex" soc_pipe HAZARD=0 ;;
+        sw/io/*)   run "io $n" "sw/build/$n.hex" soc_top ;;    # needs the UART and GPIO
         *) for soc in $SOCS; do run "$kind $n" "sw/build/$n.hex" $soc; done ;;
     esac
 done

@@ -1,6 +1,6 @@
 // Test environment for the official riscv-tests (isa/rv32ui) on our cores.
 // Replaces riscv-tests/env/p: no CSRs, no traps, no ECALL. A test reports
-// through TOHOST (0x1000_0000) like our own tests: 1 = pass,
+// through TOHOST (0x1000_2000) like our own tests: 1 = pass,
 // (TESTNUM << 1) | 1 = fail, where TESTNUM is the failing test case number.
 #ifndef RISCV_TEST_H
 #define RISCV_TEST_H
@@ -19,7 +19,7 @@ _start:                   \
 #define RVTEST_CODE_END   \
 1:  j 1b;
 
-#define TOHOST_ADDR 0x10000000
+#define TOHOST_ADDR 0x10002000
 
 #define RVTEST_PASS       \
     fence;                \

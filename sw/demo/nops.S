@@ -36,7 +36,7 @@ loop:
 fail:
     li   a0, 3                      # fail, code 1
 done:
-    lui  t0, 0x10000
+    lui  t0, 0x10002
     nop
     nop
     sw   a0, 0(t0)

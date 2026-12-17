@@ -1,6 +1,6 @@
 /* Self-checking RV32I test. Writes 1 to TOHOST on success; on failure writes
  * (source line << 1) | 1, where the line is the failing CHECK/BTAKEN/BNOT. */
-#define TOHOST 0x10000000
+#define TOHOST 0x10002000
 
 #define CHECK(reg, expected) \
     li t4, expected; li t3, __LINE__; bne reg, t4, fail

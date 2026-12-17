@@ -114,6 +114,6 @@ after_jal:
 bad:
     li   a0, (__LINE__ << 1) | 1
 report:
-    lui  t0, 0x10000
+    lui  t0, 0x10002
     sw   a0, 0(t0)
 10: j    10b

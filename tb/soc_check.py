@@ -92,6 +92,7 @@ async def run_and_compare(dut, rf_write, trap_pc, events=None, final_stats=None)
         assert False, f"the ISA model itself trapped, so the program is wrong: {e}"
     expected = ref.trace
     timeout = 20 * ref.count + 5000            # generous: slow memory, tiny caches
+    timeout += 20_000 * len(ref.uart)          # each UART byte takes ~4,340 cycles
 
     # 2. Reset the core and run it, comparing every register write.
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
@@ -149,3 +150,4 @@ async def run_and_compare(dut, rf_write, trap_pc, events=None, final_stats=None)
     prog.with_name(f"{prog.stem}.{dut._name}{tag}.perf.json").write_text(json.dumps(perf) + "\n")
     dut._log.info(f"PASS: {len(got)} register writes match the ISA model; "
                   f"{ref.count} instructions in {cycle} cycles (CPI {cycle / ref.count:.2f})")
+    return ref

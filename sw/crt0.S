@@ -20,6 +20,6 @@ _start:
     # so return 0 -> 1 = PASS, return N -> (N<<1)|1 = FAIL with code N.
     slli a0, a0, 1
     ori  a0, a0, 1
-    li   t0, 0x10000000
+    li   t0, 0x10002000
     sw   a0, 0(t0)
 3:  j    3b
