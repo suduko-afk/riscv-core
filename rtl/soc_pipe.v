@@ -4,7 +4,9 @@
 // see docs/spec.md) is captured in `result` and sets `done`: test programs use it
 // to report 1 = pass, or (source line << 1) | 1 = fail.
 module soc_pipe #(
-    parameter HAZARD_UNIT = 1
+    parameter HAZARD_UNIT   = 1,
+    parameter LATE_REDIRECT = 0,
+    parameter FWD_REG       = 1
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -17,7 +19,7 @@ module soc_pipe #(
     wire [3:0]  dmem_wstrb;
     wire        dmem_re, imem_req, dmem_req;    // requests unused: RAM is always ready
 
-    core_pipe #(.HAZARD_UNIT(HAZARD_UNIT)) u_core (
+    core_pipe #(.HAZARD_UNIT(HAZARD_UNIT), .LATE_REDIRECT(LATE_REDIRECT), .FWD_REG(FWD_REG)) u_core (
         .clk(clk), .rst(rst),
         .imem_addr(imem_addr), .imem_req(imem_req), .imem_ready(1'b1), .imem_rdata(imem_rdata),
         .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata), .dmem_wstrb(dmem_wstrb),

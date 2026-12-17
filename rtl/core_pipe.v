@@ -9,6 +9,17 @@
 //     in IF and ID are flushed (2-cycle penalty)
 // HAZARD_UNIT=0 turns all of that off, to show what goes wrong without it.
 //
+// LATE_REDIRECT=1 (Phase 6 experiment, off by default): the branch/jump decision made in EX
+// is registered and steers the PC one cycle later. This removes the longest
+// path (forwarding -> branch compare -> PC and IF/ID enables) at the cost of
+// a 3-cycle instead of 2-cycle taken-branch penalty: the instruction that
+// entered EX behind the branch is cancelled too.
+//
+// FWD_REG=1 (Phase 6 optimization, the default): the forwarding decision (which stage has
+// the newest value of rs1/rs2) is made one cycle early in ID and stored in
+// the ID/EX register, so EX only has a 3:1 mux in front of the ALU instead of
+// register-number comparisons. Same behaviour, same CPI, shorter EX path.
+//
 // Memory stalls (Phase 4, for caches; tie imem_ready/dmem_ready to 1 for
 // plain RAM):
 //   - imem_ready=0 (I-cache miss): PC holds, a bubble goes into ID
@@ -16,7 +27,9 @@
 //     whole pipeline freezes, including the register-file write
 module core_pipe #(
     parameter [31:0] RESET_PC    = 32'h0000_0000,
-    parameter        HAZARD_UNIT = 1
+    parameter        HAZARD_UNIT = 1,
+    parameter        LATE_REDIRECT = 0,
+    parameter        FWD_REG       = 1
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -34,6 +47,8 @@ module core_pipe #(
     output wire        trap          // illegal instruction or misaligned access
 );
     localparam HZ = (HAZARD_UNIT != 0);
+    localparam LR = (LATE_REDIRECT != 0) && HZ;    // needs the hazard unit
+    localparam FR = (FWD_REG != 0);
 
     // =====================================================================
     // Pipeline registers (all written in the one always block at the end)
@@ -51,6 +66,7 @@ module core_pipe #(
     reg  [1:0]  ex_a_sel, ex_wb_sel;
     reg         ex_b_imm, ex_reg_we, ex_mem_re, ex_mem_we;
     reg         ex_is_branch, ex_is_jal, ex_is_jalr, ex_illegal;
+    reg         ex_fa_mem, ex_fa_wb, ex_fb_mem, ex_fb_wb;  // FWD_REG: forwarding selects
     // EX/MEM
     reg         mem_valid;
     reg  [31:0] mem_alu_y, mem_result, mem_store_data;
@@ -107,8 +123,14 @@ module core_pipe #(
     wire uses_rs1 = !(id_op == 7'b0110111 || id_op == 7'b0010111 || id_op == 7'b1101111);
     wire uses_rs2 =   id_op == 7'b0110011 || id_op == 7'b0100011 || id_op == 7'b1100011;
 
+    // LATE_REDIRECT: a registered redirect is being applied this cycle, so the
+    // instruction now in EX came in behind a taken branch: cancel it.
+    reg         redirect_q;
+    reg  [31:0] target_q;
+    wire        kill_ex = LR && redirect_q;
+
     // Load in EX, and the instruction in ID needs its result: wait one cycle.
-    wire load_use = HZ && id_valid && ex_valid && ex_mem_re && (ex_rd != 5'd0) &&
+    wire load_use = HZ && id_valid && ex_valid && !kill_ex && ex_mem_re && (ex_rd != 5'd0) &&
                     ((uses_rs1 && ex_rd == id_rs1) || (uses_rs2 && ex_rd == id_rs2));
 
     // =====================================================================
@@ -119,15 +141,26 @@ module core_pipe #(
     wire mem_fwd = HZ && mem_valid && mem_reg_we && (mem_rd != 5'd0) && (mem_wb_sel != 2'd1);
     wire wb_fwd  = HZ && wb_valid  && wb_reg_we  && (wb_rd  != 5'd0);
 
+    // Forwarding selects, computed now (EX) or taken from ID/EX (FWD_REG=1).
+    wire sel_a_mem = FR ? ex_fa_mem : (mem_fwd && mem_rd == ex_rs1);
+    wire sel_a_wb  = FR ? ex_fa_wb  : (wb_fwd  && wb_rd  == ex_rs1);
+    wire sel_b_mem = FR ? ex_fb_mem : (mem_fwd && mem_rd == ex_rs2);
+    wire sel_b_wb  = FR ? ex_fb_wb  : (wb_fwd  && wb_rd  == ex_rs2);
+
     reg [31:0] fwd_a, fwd_b;
     always @(*) begin
-        if      (mem_fwd && mem_rd == ex_rs1) fwd_a = mem_result;   // newest value wins
-        else if (wb_fwd  && wb_rd  == ex_rs1) fwd_a = wb_value;
-        else                                  fwd_a = ex_rdata1;
-        if      (mem_fwd && mem_rd == ex_rs2) fwd_b = mem_result;
-        else if (wb_fwd  && wb_rd  == ex_rs2) fwd_b = wb_value;
-        else                                  fwd_b = ex_rdata2;
+        if      (sel_a_mem) fwd_a = mem_result;                     // newest value wins
+        else if (sel_a_wb)  fwd_a = wb_value;
+        else                fwd_a = ex_rdata1;
+        if      (sel_b_mem) fwd_b = mem_result;
+        else if (sel_b_wb)  fwd_b = wb_value;
+        else                fwd_b = ex_rdata2;
     end
+
+    // FWD_REG: decide in ID where the operands will come from next cycle. The
+    // instruction now in EX will be in MEM, the one now in MEM will be in WB.
+    wire nx_mem_fwd = HZ && ex_valid && !kill_ex && ex_reg_we && (ex_rd != 5'd0) && (ex_wb_sel != 2'd1);
+    wire nx_wb_fwd  = HZ && mem_valid && mem_reg_we && (mem_rd != 5'd0);
 
     reg [31:0] alu_a;
     always @(*) begin
@@ -144,8 +177,11 @@ module core_pipe #(
     wire taken;
     branch_cmp u_br (.a(fwd_a), .b(fwd_b), .funct3(ex_funct3), .taken(taken));
 
-    wire        redirect  = ex_valid && (ex_is_jal || ex_is_jalr || (ex_is_branch && taken));
-    wire [31:0] ex_target = ex_is_jalr ? {alu_y[31:1], 1'b0} : alu_y;
+    wire        ex_redirect = ex_valid && !kill_ex && (ex_is_jal || ex_is_jalr || (ex_is_branch && taken));
+    wire [31:0] ex_target   = ex_is_jalr ? {alu_y[31:1], 1'b0} : alu_y;
+    // What steers the PC this cycle: EX's decision now, or last cycle's (registered).
+    wire        redirect    = LR ? redirect_q : ex_redirect;
+    wire [31:0] redir_pc    = LR ? target_q   : ex_target;
     wire [31:0] ex_link   = ex_pc + 32'd4;
     wire [31:0] ex_result = (ex_wb_sel == 2'd2) ? ex_link : alu_y;   // value for rd (non-load)
     wire        flush     = HZ && redirect && !mem_busy;
@@ -154,6 +190,7 @@ module core_pipe #(
     /* verilator lint_off UNUSEDSIGNAL */
     wire        lu_stall  = load_use && !mem_busy;
     wire        if_bubble = !imem_ready && imem_req && !redirect;
+    wire        lr_kill   = kill_ex && ex_valid && !mem_busy;   // extra cycle of LATE_REDIRECT
     /* verilator lint_on UNUSEDSIGNAL */
     assign      imem_req  = !mem_busy && !load_use;
 
@@ -183,14 +220,17 @@ module core_pipe #(
     always @(posedge clk) begin
         if (rst) begin
             pc        <= RESET_PC;
+            redirect_q <= 1'b0;
             id_valid  <= 1'b0;
             ex_valid  <= 1'b0;
             mem_valid <= 1'b0;
             wb_valid  <= 1'b0;
         end else if (!mem_busy) begin       // mem_busy: every stage holds
+            redirect_q <= LR && ex_redirect;  // only used when LATE_REDIRECT=1
+            target_q   <= ex_target;
             // ---- PC + IF/ID ----
             if (redirect) begin
-                pc       <= ex_target;
+                pc       <= redir_pc;
                 id_valid <= !HZ && imem_ready;  // flush (no hazard unit: keep going)
                 id_pc    <= pc;
                 id_instr <= imem_rdata;
@@ -226,9 +266,13 @@ module core_pipe #(
             ex_is_jal    <= d_is_jal;
             ex_is_jalr   <= d_is_jalr;
             ex_illegal   <= d_illegal;
+            ex_fa_mem    <= nx_mem_fwd && ex_rd  == id_rs1;
+            ex_fa_wb     <= nx_wb_fwd  && mem_rd == id_rs1;
+            ex_fb_mem    <= nx_mem_fwd && ex_rd  == id_rs2;
+            ex_fb_wb     <= nx_wb_fwd  && mem_rd == id_rs2;
 
             // ---- EX/MEM ----
-            mem_valid      <= ex_valid;
+            mem_valid      <= ex_valid && !kill_ex;
             mem_pc         <= ex_pc;
             mem_rd         <= ex_rd;
             mem_alu_y      <= alu_y;
@@ -256,7 +300,7 @@ module core_pipe #(
     // edge in every simulation (the tb Makefile defines ASSERTIONS). A failure
     // stops the simulation with $fatal. p_* = the value one cycle earlier.
     // =====================================================================
-    reg        p_ok, p_load_use, p_flush, p_mem_busy, p_if_bubble;
+    reg        p_ok, p_load_use, p_flush, p_mem_busy, p_if_bubble, p_lr_kill;
     reg        p_id_valid, p_ex_valid, p_mem_valid, p_wb_valid;
     reg [31:0] p_pc, p_id_pc, p_id_instr, p_target, p_ex_pc, p_mem_alu_y, p_wb_value;
     always @(posedge clk) begin
@@ -265,6 +309,7 @@ module core_pipe #(
         p_flush     <= flush;
         p_mem_busy  <= mem_busy;
         p_if_bubble <= if_bubble && !load_use && !mem_busy;
+        p_lr_kill   <= lr_kill;
         p_id_valid  <= id_valid;
         p_ex_valid  <= ex_valid;
         p_mem_valid <= mem_valid;
@@ -275,7 +320,7 @@ module core_pipe #(
         p_pc        <= pc;
         p_id_pc     <= id_pc;
         p_id_instr  <= id_instr;
-        p_target    <= ex_target;
+        p_target    <= redir_pc;
     end
 
     always @(posedge clk) begin
@@ -293,6 +338,12 @@ module core_pipe #(
                     else $fatal(1, "SVA: x0 forwarded as %h (rs1, pc %h)", fwd_a, ex_pc);
                 assert (ex_rs2 != 5'd0 || fwd_b == 32'd0)
                     else $fatal(1, "SVA: x0 forwarded as %h (rs2, pc %h)", fwd_b, ex_pc);
+            end
+            // FWD_REG: the selects decided in ID match what EX would decide now.
+            if (FR && ex_valid) begin
+                assert (ex_fa_mem == (mem_fwd && mem_rd == ex_rs1) && ex_fa_wb == (wb_fwd && wb_rd == ex_rs1) &&
+                        ex_fb_mem == (mem_fwd && mem_rd == ex_rs2) && ex_fb_wb == (wb_fwd && wb_rd == ex_rs2))
+                    else $fatal(1, "SVA: precomputed forwarding select is wrong (pc %h)", ex_pc);
             end
             // A stall and a redirect never happen together (only one is in EX).
             assert (!(load_use && redirect))
@@ -328,6 +379,11 @@ module core_pipe #(
             if (p_if_bubble) begin
                 assert (pc == p_pc && !id_valid)
                     else $fatal(1, "SVA: I-cache miss did not hold the PC (pc %h)", p_pc);
+            end
+            // LATE_REDIRECT: the instruction behind the branch never reaches MEM.
+            if (p_lr_kill) begin
+                assert (!mem_valid)
+                    else $fatal(1, "SVA: wrong-path instruction in EX was not cancelled");
             end
             // A taken branch/jump empties IF and ID and fetches its target next.
             if (p_flush) begin

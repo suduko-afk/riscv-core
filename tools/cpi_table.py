@@ -17,9 +17,10 @@ SOC = "soc_pipe"
 def row(name, p):
     i, c = p["instructions"], p["cycles"]
     s, b = p.get("load_use_stalls", 0), p.get("taken_branches_jumps", 0)
-    fill = c - i - s - 2 * b
+    bc = 2 * b + p.get("late_redirect_kills", 0)        # branch penalty cycles
+    fill = c - i - s - bc
     return (f"| {name} | {i} | {c} | {c / i:.3f} | {s} ({s / i:.1%}) | "
-            f"{b} ({2 * b / i:.1%}) | {fill} |")
+            f"{b} ({bc / i:.1%}) | {fill} |")
 
 
 def main():
@@ -40,7 +41,8 @@ def main():
             lines.append(row(name, p))
     if rv:
         total = {k: sum(p.get(k, 0) for p in rv.values())
-                 for k in ("instructions", "cycles", "load_use_stalls", "taken_branches_jumps")}
+                 for k in ("instructions", "cycles", "load_use_stalls", "taken_branches_jumps",
+                           "late_redirect_kills")}
         lines.append(row(f"rv32ui suite ({len(rv)} tests, total)", total))
 
     table = "\n".join(lines)

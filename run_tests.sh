@@ -53,6 +53,13 @@ for s in sw/tests/*.S sw/c/*.c sw/io/*.c sw/demo/*.S; do
     esac
 done
 
+# Phase 6 versions of the pipeline (non-default parameters) stay tested too.
+for v in "FWD_REG=0" "LATE_REDIRECT=1"; do
+    for n in hazards fib bench; do
+        [ -f "sw/build/$n.hex" ] && run "var $n" "sw/build/$n.hex" soc_pipe "PARAMS=$v"
+    done
+done
+
 # Official riscv-tests rv32ui suite on every SoC, checked against the ISA model.
 # Skipped on purpose: fence_i (needs Zifencei) and ma_data (misaligned
 # accesses trap by design, see docs/spec.md).

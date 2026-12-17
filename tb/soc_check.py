@@ -73,7 +73,8 @@ def pipe_events(core):
     return {"load_use_stalls": val(core.lu_stall),       # 1 cycle each
             "taken_branches_jumps": val(core.flush),     # 2 cycles each
             "icache_stall_cycles": val(core.if_bubble),
-            "dcache_stall_cycles": val(core.mem_busy)}
+            "dcache_stall_cycles": val(core.mem_busy),
+            "late_redirect_kills": val(core.lr_kill)}   # LATE_REDIRECT: +1 cycle per taken branch
 
 
 async def run_and_compare(dut, rf_write, trap_pc, events=None, final_stats=None):
