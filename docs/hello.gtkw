@@ -1,0 +1,12 @@
+[*] riscv-core: "Hello from RISC-V" on the UART pin, then the GPIO walk
+[dumpfile] "tb/sim_build_soc_top/soc_top.fst"
+[timestart] 0
+[size] 1400 600
+@28
+soc_top.rst
+soc_top.uart_tx
+soc_top.u_uart.busy
+soc_top.done
+@22
+soc_top.gpio_out[7:0]
+soc_top.u_core.pc[31:0]

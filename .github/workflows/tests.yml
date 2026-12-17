@@ -1,0 +1,35 @@
+# Runs ./run_tests.sh (lint, block tests, every program on 4 SoCs, rv32ui) on every push.
+name: tests
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iverilog verilator gcc-riscv64-unknown-elf
+          pip install "cocotb==2.1.*" numpy pytest
+
+      - name: Get riscv-tests
+        run: git clone --depth 1 https://github.com/riscv-software-src/riscv-tests "$HOME/riscv-tests"
+
+      - name: Run all tests
+        run: |
+          ./run_tests.sh 2>&1 | tee run_tests.log
+          grep -q "ALL GREEN" run_tests.log
+
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run_tests-log
+          path: run_tests.log
