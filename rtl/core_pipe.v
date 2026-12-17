@@ -1,4 +1,4 @@
-// 5-stage pipelined RV32I core (Phase 3): IF -> ID -> EX -> MEM -> WB.
+// 5-stage pipelined RV32I core (Phases 3-4): IF -> ID -> EX -> MEM -> WB.
 // Same ports and the same blocks as core_sc.
 //
 // Hazard handling (HAZARD_UNIT=1):
@@ -8,6 +8,12 @@
 //   - taken branch / JAL / JALR: resolved in EX, the 2 younger instructions
 //     in IF and ID are flushed (2-cycle penalty)
 // HAZARD_UNIT=0 turns all of that off, to show what goes wrong without it.
+//
+// Memory stalls (Phase 4, for caches; tie imem_ready/dmem_ready to 1 for
+// plain RAM):
+//   - imem_ready=0 (I-cache miss): PC holds, a bubble goes into ID
+//   - dmem_req && !dmem_ready (D-cache miss or write-through store): the
+//     whole pipeline freezes, including the register-file write
 module core_pipe #(
     parameter [31:0] RESET_PC    = 32'h0000_0000,
     parameter        HAZARD_UNIT = 1
@@ -15,11 +21,15 @@ module core_pipe #(
     input  wire        clk,
     input  wire        rst,
     output wire [31:0] imem_addr,
+    output wire        imem_req,      // IF takes an instruction this cycle
+    input  wire        imem_ready,    // imem_rdata is valid (cache hit)
     input  wire [31:0] imem_rdata,
     output wire [31:0] dmem_addr,
     output wire [31:0] dmem_wdata,
     output wire [3:0]  dmem_wstrb,
     output wire        dmem_re,
+    output wire        dmem_req,      // MEM stage has a load or store
+    input  wire        dmem_ready,    // ...and it completes this cycle
     input  wire [31:0] dmem_rdata,
     output wire        trap          // illegal instruction or misaligned access
 );
@@ -85,7 +95,8 @@ module core_pipe #(
     wire [31:0] d_imm;
     immgen u_imm (.instr(id_instr), .imm(d_imm));
 
-    wire        rf_we = wb_valid & wb_reg_we;
+    wire        mem_busy = dmem_req && !dmem_ready;   // D-side stall: freeze everything
+    wire        rf_we    = wb_valid && wb_reg_we && !mem_busy;
     wire [31:0] rf_rdata1, rf_rdata2;
     regfile #(.BYPASS(1)) u_rf (
         .clk(clk), .we(rf_we), .waddr(wb_rd), .wdata(wb_value),
@@ -137,7 +148,14 @@ module core_pipe #(
     wire [31:0] ex_target = ex_is_jalr ? {alu_y[31:1], 1'b0} : alu_y;
     wire [31:0] ex_link   = ex_pc + 32'd4;
     wire [31:0] ex_result = (ex_wb_sel == 2'd2) ? ex_link : alu_y;   // value for rd (non-load)
-    wire        flush     = HZ && redirect;
+    wire        flush     = HZ && redirect && !mem_busy;
+
+    // Stall reasons, for the testbench's performance counters and the assertions.
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire        lu_stall  = load_use && !mem_busy;
+    wire        if_bubble = !imem_ready && imem_req && !redirect;
+    /* verilator lint_on UNUSEDSIGNAL */
+    assign      imem_req  = !mem_busy && !load_use;
 
     // =====================================================================
     // MEM: data memory access
@@ -154,6 +172,7 @@ module core_pipe #(
     assign dmem_wdata = lsu_wdata;
     assign dmem_wstrb = (mem_valid && mem_mem_we) ? lsu_wstrb : 4'b0000;
     assign dmem_re    = mem_valid && mem_mem_re;
+    assign dmem_req   = mem_valid && (mem_mem_re || mem_mem_we);
     assign trap       = mem_valid && (mem_illegal || ((mem_mem_re || mem_mem_we) && misaligned));
 
     wire [31:0] mem_value = (mem_wb_sel == 2'd1) ? load_data : mem_result;
@@ -168,18 +187,22 @@ module core_pipe #(
             ex_valid  <= 1'b0;
             mem_valid <= 1'b0;
             wb_valid  <= 1'b0;
-        end else begin
+        end else if (!mem_busy) begin       // mem_busy: every stage holds
             // ---- PC + IF/ID ----
             if (redirect) begin
                 pc       <= ex_target;
-                id_valid <= !HZ;            // flush (or, with no hazard unit, keep going)
+                id_valid <= !HZ && imem_ready;  // flush (no hazard unit: keep going)
                 id_pc    <= pc;
                 id_instr <= imem_rdata;
             end else if (!load_use) begin
-                pc       <= pc + 32'd4;
-                id_valid <= 1'b1;
-                id_pc    <= pc;
-                id_instr <= imem_rdata;
+                if (imem_ready) begin
+                    pc       <= pc + 32'd4;
+                    id_valid <= 1'b1;
+                    id_pc    <= pc;
+                    id_instr <= imem_rdata;
+                end else begin
+                    id_valid <= 1'b0;       // I-cache miss: PC holds, bubble into ID
+                end
             end                             // load_use: hold PC and IF/ID
 
             // ---- ID/EX ----
@@ -233,16 +256,26 @@ module core_pipe #(
     // edge in every simulation (the tb Makefile defines ASSERTIONS). A failure
     // stops the simulation with $fatal. p_* = the value one cycle earlier.
     // =====================================================================
-    reg        p_ok, p_load_use, p_flush;
-    reg [31:0] p_pc, p_id_pc, p_id_instr, p_target;
+    reg        p_ok, p_load_use, p_flush, p_mem_busy, p_if_bubble;
+    reg        p_id_valid, p_ex_valid, p_mem_valid, p_wb_valid;
+    reg [31:0] p_pc, p_id_pc, p_id_instr, p_target, p_ex_pc, p_mem_alu_y, p_wb_value;
     always @(posedge clk) begin
-        p_ok       <= !rst;
-        p_load_use <= load_use;
-        p_flush    <= flush;
-        p_pc       <= pc;
-        p_id_pc    <= id_pc;
-        p_id_instr <= id_instr;
-        p_target   <= ex_target;
+        p_ok        <= !rst;
+        p_load_use  <= lu_stall;
+        p_flush     <= flush;
+        p_mem_busy  <= mem_busy;
+        p_if_bubble <= if_bubble && !load_use && !mem_busy;
+        p_id_valid  <= id_valid;
+        p_ex_valid  <= ex_valid;
+        p_mem_valid <= mem_valid;
+        p_wb_valid  <= wb_valid;
+        p_ex_pc     <= ex_pc;
+        p_mem_alu_y <= mem_alu_y;
+        p_wb_value  <= wb_value;
+        p_pc        <= pc;
+        p_id_pc     <= id_pc;
+        p_id_instr  <= id_instr;
+        p_target    <= ex_target;
     end
 
     always @(posedge clk) begin
@@ -269,16 +302,32 @@ module core_pipe #(
                 else $fatal(1, "SVA: memory access from a bubble");
             assert (wb_valid || !rf_we)
                 else $fatal(1, "SVA: register write from a bubble");
+            assert (mem_valid || !dmem_req)
+                else $fatal(1, "SVA: memory request from a bubble");
             assert (pc[1:0] == 2'b00)
                 else $fatal(1, "SVA: misaligned fetch address %h", pc);
         end
         if (!rst && p_ok) begin
             // A stalled stage holds its value, and a bubble goes into EX.
             if (p_load_use) begin
-                assert (pc == p_pc && id_pc == p_id_pc && id_instr == p_id_instr)
+                assert (pc === p_pc && id_pc === p_id_pc && id_instr === p_id_instr)
                     else $fatal(1, "SVA: IF/ID changed during a load-use stall (pc %h)", p_id_pc);
                 assert (!ex_valid)
                     else $fatal(1, "SVA: no bubble in EX after a load-use stall (pc %h)", p_id_pc);
+            end
+            // A D-side memory stall freezes every pipeline register.
+            if (p_mem_busy) begin
+                // === so that a register still holding X (nothing written yet) counts as held
+                assert (pc === p_pc && id_pc === p_id_pc && id_instr === p_id_instr &&
+                        ex_pc === p_ex_pc && mem_alu_y === p_mem_alu_y && wb_value === p_wb_value &&
+                        id_valid === p_id_valid && ex_valid === p_ex_valid &&
+                        mem_valid === p_mem_valid && wb_valid === p_wb_valid)
+                    else $fatal(1, "SVA: pipeline moved during a memory stall (pc %h)", p_pc);
+            end
+            // An I-cache miss holds the PC and puts a bubble into ID.
+            if (p_if_bubble) begin
+                assert (pc == p_pc && !id_valid)
+                    else $fatal(1, "SVA: I-cache miss did not hold the PC (pc %h)", p_pc);
             end
             // A taken branch/jump empties IF and ID and fetches its target next.
             if (p_flush) begin

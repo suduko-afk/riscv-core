@@ -60,11 +60,28 @@ def save_traces(prog, got, expected):
     prog.with_suffix(".iss.trace").write_text(format_trace(expected))
 
 
-async def run_and_compare(dut, rf_write, trap_pc, events=None):
+def pipe_rf_write(core):
+    """Pipelined cores write the register file in WB (rf_we includes stalls)."""
+    rd = val(core.wb_rd)
+    if val(core.rf_we) and rd != 0:
+        return (val(core.wb_pc), rd, val(core.wb_value))
+    return None
+
+
+def pipe_events(core):
+    """Per-cycle stall reasons of a pipelined core, for the CPI tables."""
+    return {"load_use_stalls": val(core.lu_stall),       # 1 cycle each
+            "taken_branches_jumps": val(core.flush),     # 2 cycles each
+            "icache_stall_cycles": val(core.if_bubble),
+            "dcache_stall_cycles": val(core.mem_busy)}
+
+
+async def run_and_compare(dut, rf_write, trap_pc, events=None, final_stats=None):
     """rf_write(core) -> (pc, rd, value) of the register write that lands at the
     next rising edge, or None. trap_pc(core) -> pc of a trapping instruction.
     events(core) -> {name: 0/1} for this cycle (e.g. stalls); counted for the
-    CPI table and saved to sw/build/<prog>.<soc>.perf.json."""
+    CPI table and saved to sw/build/<prog>.<soc>[.<PARAMS>].perf.json.
+    final_stats(dut) -> {name: number} read once at the end (e.g. cache counters)."""
     prog = hex_path()
 
     # 1. Run the golden model first: it gives the expected register writes.
@@ -74,7 +91,7 @@ async def run_and_compare(dut, rf_write, trap_pc, events=None):
     except Trap as e:
         assert False, f"the ISA model itself trapped, so the program is wrong: {e}"
     expected = ref.trace
-    timeout = 4 * ref.count + 1000
+    timeout = 20 * ref.count + 5000            # generous: slow memory, tiny caches
 
     # 2. Reset the core and run it, comparing every register write.
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
@@ -124,8 +141,11 @@ async def run_and_compare(dut, rf_write, trap_pc, events=None):
         f"core made {len(got)} register writes, model made {len(expected)}")
     assert res == ref_result, f"core reported {hx(res)}, model reported {ref_result:#x}"
     assert res == 1, f"program reported FAIL: code / source line {res >> 1} (tohost={res:#x})"
-    perf = {"program": prog.stem, "soc": dut._name, "instructions": ref.count,
-            "cycles": cycle, **counts}
-    prog.with_name(f"{prog.stem}.{dut._name}.perf.json").write_text(json.dumps(perf) + "\n")
+    params = os.environ.get("PARAMS", "").strip()   # e.g. "ICACHE_BYTES=256 ..."
+    perf = {"program": prog.stem, "soc": dut._name, "params": params,
+            "instructions": ref.count, "cycles": cycle, **counts,
+            **(final_stats(dut) if final_stats else {})}
+    tag = "." + params.replace(" ", "_").replace("=", "-") if params else ""
+    prog.with_name(f"{prog.stem}.{dut._name}{tag}.perf.json").write_text(json.dumps(perf) + "\n")
     dut._log.info(f"PASS: {len(got)} register writes match the ISA model; "
                   f"{ref.count} instructions in {cycle} cycles (CPI {cycle / ref.count:.2f})")

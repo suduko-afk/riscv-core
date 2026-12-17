@@ -1,0 +1,85 @@
+/* verilator lint_off UNUSEDSIGNAL */
+// Phase 4 SoC: pipelined core + I-cache + D-cache + slow main memory.
+// Addresses below 16 KB go through the caches to mem_model. A store to
+// 0x1000_0000 (uncached) is captured in `result` and sets `done`: test
+// programs use it to report 1 = pass, or (source line << 1) | 1 = fail.
+module soc_cache #(
+    parameter HAZARD_UNIT  = 1,
+    parameter ICACHE_BYTES = 1024,
+    parameter DCACHE_BYTES = 1024,
+    parameter LINE_BYTES   = 16,
+    parameter MEM_LATENCY  = 10
+) (
+    input  wire        clk,
+    input  wire        rst,
+    output reg         done,
+    output reg  [31:0] result,
+    output wire [31:0] dbg_pc,
+    output wire        trap
+);
+    wire [31:0] imem_addr, imem_rdata, dmem_addr, dmem_wdata, dmem_rdata;
+    wire [3:0]  dmem_wstrb;
+    wire        dmem_re, imem_req, imem_ready, dmem_req, dmem_ready;
+
+    core_pipe #(.HAZARD_UNIT(HAZARD_UNIT)) u_core (
+        .clk(clk), .rst(rst),
+        .imem_addr(imem_addr), .imem_req(imem_req), .imem_ready(imem_ready), .imem_rdata(imem_rdata),
+        .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata), .dmem_wstrb(dmem_wstrb),
+        .dmem_re(dmem_re), .dmem_req(dmem_req), .dmem_ready(dmem_ready), .dmem_rdata(dmem_rdata),
+        .trap(trap)
+    );
+
+    // ---- instruction side ----
+    wire                    im_req_valid, im_req_ready, im_resp_valid;
+    wire [31:0]             im_req_addr;
+    wire [LINE_BYTES*8-1:0] im_resp_data;
+    icache #(.SIZE_BYTES(ICACHE_BYTES), .LINE_BYTES(LINE_BYTES)) u_icache (
+        .clk(clk), .rst(rst),
+        .req(imem_req), .addr(imem_addr), .ready(imem_ready), .rdata(imem_rdata),
+        .mem_req_valid(im_req_valid), .mem_req_ready(im_req_ready), .mem_req_addr(im_req_addr),
+        .mem_resp_valid(im_resp_valid), .mem_resp_data(im_resp_data)
+    );
+
+    // ---- data side: RAM addresses are cached, everything else is I/O ----
+    wire        in_ram = (dmem_addr[31:14] == 18'd0);
+    wire        dc_ready;
+    wire [31:0] dc_rdata;
+    wire                    dm_req_valid, dm_req_ready, dm_req_we, dm_resp_valid;
+    wire [31:0]             dm_req_addr, dm_req_wdata;
+    wire [3:0]              dm_req_wstrb;
+    wire [LINE_BYTES*8-1:0] dm_resp_data;
+    dcache #(.SIZE_BYTES(DCACHE_BYTES), .LINE_BYTES(LINE_BYTES)) u_dcache (
+        .clk(clk), .rst(rst),
+        .req(dmem_req && in_ram), .we(!dmem_re), .addr(dmem_addr),
+        .wdata(dmem_wdata), .wstrb(dmem_wstrb), .ready(dc_ready), .rdata(dc_rdata),
+        .mem_req_valid(dm_req_valid), .mem_req_ready(dm_req_ready), .mem_req_we(dm_req_we),
+        .mem_req_addr(dm_req_addr), .mem_req_wdata(dm_req_wdata), .mem_req_wstrb(dm_req_wstrb),
+        .mem_resp_valid(dm_resp_valid), .mem_resp_data(dm_resp_data)
+    );
+    assign dmem_ready = in_ram ? dc_ready : 1'b1;     // I/O completes at once
+    assign dmem_rdata = in_ram ? dc_rdata : 32'd0;
+
+    mem_model #(.WORDS(4096), .LINE_BYTES(LINE_BYTES), .LATENCY(MEM_LATENCY)) u_mem (
+        .clk(clk), .rst(rst),
+        .i_req_valid(im_req_valid), .i_req_ready(im_req_ready), .i_req_addr(im_req_addr),
+        .i_resp_valid(im_resp_valid), .i_resp_data(im_resp_data),
+        .d_req_valid(dm_req_valid), .d_req_ready(dm_req_ready), .d_req_we(dm_req_we),
+        .d_req_addr(dm_req_addr), .d_req_wdata(dm_req_wdata), .d_req_wstrb(dm_req_wstrb),
+        .d_resp_valid(dm_resp_valid), .d_resp_data(dm_resp_data)
+    );
+
+    // ---- test result register ("tohost") ----
+    wire tohost_we = dmem_req && !in_ram && (dmem_wstrb != 4'b0000) &&
+                     (dmem_addr == 32'h1000_0000);
+    always @(posedge clk) begin
+        if (rst) begin
+            done   <= 1'b0;
+            result <= 32'd0;
+        end else if (tohost_we && !done) begin
+            done   <= 1'b1;
+            result <= dmem_wdata;
+        end
+    end
+
+    assign dbg_pc = imem_addr;
+endmodule

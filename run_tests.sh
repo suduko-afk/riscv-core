@@ -7,7 +7,7 @@
 #   4. run the NOP demos (sw/demo/*.S) on the pipeline with the hazard unit OFF
 # Prints one line each and ends with ALL GREEN or SOMETHING FAILED.
 cd "$(dirname "$0")"
-SOCS="soc_sc soc_pipe"
+SOCS="soc_sc soc_pipe soc_cache"
 fail=0
 strip() { sed 's/\x1b\[[0-9;]*m//g'; }
 

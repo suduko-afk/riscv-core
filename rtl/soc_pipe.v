@@ -15,13 +15,14 @@ module soc_pipe #(
 );
     wire [31:0] imem_addr, imem_rdata, dmem_addr, dmem_wdata, dmem_rdata;
     wire [3:0]  dmem_wstrb;
-    wire        dmem_re;
+    wire        dmem_re, imem_req, dmem_req;    // requests unused: RAM is always ready
 
     core_pipe #(.HAZARD_UNIT(HAZARD_UNIT)) u_core (
         .clk(clk), .rst(rst),
-        .imem_addr(imem_addr), .imem_rdata(imem_rdata),
+        .imem_addr(imem_addr), .imem_req(imem_req), .imem_ready(1'b1), .imem_rdata(imem_rdata),
         .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata), .dmem_wstrb(dmem_wstrb),
-        .dmem_re(dmem_re), .dmem_rdata(dmem_rdata), .trap(trap)
+        .dmem_re(dmem_re), .dmem_req(dmem_req), .dmem_ready(1'b1), .dmem_rdata(dmem_rdata),
+        .trap(trap)
     );
 
     wire       in_ram     = (dmem_addr[31:14] == 18'd0);
