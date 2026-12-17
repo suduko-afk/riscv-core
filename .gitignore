@@ -6,3 +6,4 @@ __pycache__/
 obj_dir/
 sw/build/
 *.zip
+syn/build/
