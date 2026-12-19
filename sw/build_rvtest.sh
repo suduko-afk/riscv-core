@@ -4,10 +4,10 @@
 set -e
 SW=$(dirname "$0"); OUT=$SW/build; P=riscv64-unknown-elf-
 RVT=${RISCV_TESTS:-$HOME/riscv-tests}
-n=rv32ui-$1; mkdir -p "$OUT"
-${P}gcc -march=rv32i -mabi=ilp32 -nostdlib -nostartfiles -mno-relax \
+S=${SUITE:-rv32ui}; n=$S-$1; mkdir -p "$OUT"
+${P}gcc -march=${MARCH:-rv32i} -mabi=ilp32 -nostdlib -nostartfiles -mno-relax \
     -Wl,--no-warn-rwx-segments -I "$SW/rvtest" -I "$RVT/isa/macros/scalar" \
-    -T "$SW/link.ld" -o "$OUT/$n.elf" "$RVT/isa/rv32ui/$1.S"
+    -T "$SW/link.ld" -o "$OUT/$n.elf" "$RVT/isa/$S/$1.S"
 ${P}objdump -d "$OUT/$n.elf" > "$OUT/$n.dis"
 ${P}objcopy -O binary "$OUT/$n.elf" "$OUT/$n.bin"
 python3 -c '

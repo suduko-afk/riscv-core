@@ -4,7 +4,7 @@ set -e
 src="$1"; name=$(basename "$src" .S)
 dir="$(cd "$(dirname "$0")" && pwd)/build"; mkdir -p "$dir"; out="$dir/$name"
 P=riscv64-unknown-elf
-$P-gcc -march=rv32i -mabi=ilp32 -mno-relax -nostdlib -nostartfiles -c "$src" -o "$out.o"
+$P-gcc -march=${MARCH:-rv32i} -mabi=ilp32 -mno-relax -nostdlib -nostartfiles -c "$src" -o "$out.o"
 $P-ld -m elf32lriscv -Ttext=0x0 -o "$out.elf" "$out.o"
 $P-objcopy -O binary "$out.elf" "$out.bin"
 $P-objdump -d "$out.elf" > "$out.dis"

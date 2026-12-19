@@ -3,7 +3,7 @@
 set -e
 SW=$(dirname "$0"); OUT=$SW/build; P=riscv64-unknown-elf-
 n=$(basename "$1" .c); mkdir -p "$OUT"
-${P}gcc -march=rv32i -mabi=ilp32 -O2 -Wall -Wextra \
+${P}gcc -march=${MARCH:-rv32i} -mabi=ilp32 -O2 -Wall -Wextra \
     -ffreestanding -nostdlib -nostartfiles -fno-builtin \
     -fno-tree-loop-distribute-patterns -fno-asynchronous-unwind-tables \
     -mno-relax -Wl,--no-warn-rwx-segments -I "$SW/include" -T "$SW/link.ld" -o "$OUT/$n.elf" "$SW/crt0.S" "$1"

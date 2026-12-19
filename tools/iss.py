@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Golden reference model of an RV32I CPU (the Phase 2 "ISA model").
+"""Golden reference model of an RV32I CPU (the Phase 2 "ISA model"), plus the
+M extension (multiply/divide, stretch goal B).
 
 Runs a program .hex file the way the RTL does (reset PC 0, 16 KB RAM,
 stop on a store to TOHOST) and records every register write as
@@ -52,6 +53,38 @@ def alu(f3, alt, a, b):
     if f3 == 6:
         return a | b
     return a & b
+
+
+def muldiv(f3, a, b):
+    """M extension, funct3-encoded: MUL MULH MULHSU MULHU DIV DIVU REM REMU.
+    Nothing traps: division by zero gives quotient -1 (all ones) and
+    remainder = dividend; -2^31 / -1 overflows to -2^31 with remainder 0."""
+    sa, sb = signed(a), signed(b)
+    if f3 == 0:
+        return (a * b) & MASK
+    if f3 == 1:
+        return ((sa * sb) >> XLEN) & MASK
+    if f3 == 2:
+        return ((sa * b) >> XLEN) & MASK
+    if f3 == 3:
+        return (a * b) >> XLEN
+    if f3 == 4:                                   # DIV: rounds toward zero
+        if b == 0:
+            return MASK
+        if sa == -(1 << 31) and sb == -1:
+            return a
+        q = abs(sa) // abs(sb)
+        return (-q if (sa < 0) != (sb < 0) else q) & MASK
+    if f3 == 5:                                   # DIVU
+        return MASK if b == 0 else a // b
+    if f3 == 6:                                   # REM: sign of the dividend
+        if b == 0:
+            return a
+        if sa == -(1 << 31) and sb == -1:
+            return 0
+        r = abs(sa) % abs(sb)
+        return (-r if sa < 0 else r) & MASK
+    return a if b == 0 else a % b                 # REMU
 
 
 def load_hex(path):
@@ -172,6 +205,8 @@ class RV32I:
             if f3 == 5 and f7 not in (0, 0x20):
                 raise illegal()
             result = alu(f3, f3 == 5 and f7 == 0x20, a, imm_i)
+        elif op == 0b0110011 and f7 == 1:  # MUL ... REMU (M extension)
+            result = muldiv(f3, a, b)
         elif op == 0b0110011:             # ADD SUB ... AND
             if not (f7 == 0 or (f7 == 0x20 and f3 in (0, 5))):
                 raise illegal()
