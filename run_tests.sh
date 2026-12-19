@@ -29,7 +29,7 @@ done
 # run <label> <hex> <soc> [make options]: one program on one SoC
 run() {
     rm -f tb/results.xml
-    res=$(make -C tb BLOCK=$3 HEX="$PWD/$2" $4 2>&1 | strip)
+    res=$(make -C tb BLOCK=$3 HEX="$PWD/$2" "${@:4}" 2>&1 | strip)   # keeps "PARAMS=A=1 B=0" one word
     line=$(echo "$res" | grep "TESTS=" | tr -d '*' | awk '{print $1,$2,$3,$4}')
     cpi=$(echo "$res" | grep -oE "CPI [0-9.]+")
     printf "%-16s %-18s %s  %s\n" "$1" "$3 $4" "${line:-did not run}" "$cpi"
@@ -54,7 +54,7 @@ for s in sw/tests/*.S sw/c/*.c sw/io/*.c sw/demo/*.S; do
 done
 
 # Phase 6 versions of the pipeline (non-default parameters) stay tested too.
-for v in "FWD_REG=0" "LATE_REDIRECT=1" "BPRED=0"; do
+for v in "FWD_REG=0" "LATE_REDIRECT=0" "BPRED=0 LATE_REDIRECT=0"; do
     for n in hazards fib bench; do
         [ -f "sw/build/$n.hex" ] && run "var $n" "sw/build/$n.hex" soc_pipe "PARAMS=$v"
     done

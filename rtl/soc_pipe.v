@@ -5,7 +5,7 @@
 // to report 1 = pass, or (source line << 1) | 1 = fail.
 module soc_pipe #(
     parameter HAZARD_UNIT   = 1,
-    parameter LATE_REDIRECT = 0,
+    parameter LATE_REDIRECT = 1,
     parameter FWD_REG       = 1,
     parameter BPRED         = 1
 ) (

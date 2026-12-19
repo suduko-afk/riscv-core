@@ -9,11 +9,13 @@
 //     in IF and ID are flushed (2-cycle penalty)
 // HAZARD_UNIT=0 turns all of that off, to show what goes wrong without it.
 //
-// LATE_REDIRECT=1 (Phase 6 experiment, off by default): the branch/jump decision made in EX
+// LATE_REDIRECT=1 (the default since the branch predictor): the redirect decided in EX
 // is registered and steers the PC one cycle later. This removes the longest
 // path (forwarding -> branch compare -> PC and IF/ID enables) at the cost of
-// a 3-cycle instead of 2-cycle taken-branch penalty: the instruction that
-// entered EX behind the branch is cancelled too.
+// a 3-cycle instead of 2-cycle redirect: the instruction that entered EX
+// behind the branch is cancelled too. Phase 6 measured it as a loss (every
+// taken branch paid); with BPRED only mispredictions pay, and it wins
+// (docs/bpred.md).
 //
 // FWD_REG=1 (Phase 6 optimization, the default): the forwarding decision (which stage has
 // the newest value of rs1/rs2) is made one cycle early in ID and stored in
@@ -33,7 +35,7 @@
 module core_pipe #(
     parameter [31:0] RESET_PC    = 32'h0000_0000,
     parameter        HAZARD_UNIT = 1,
-    parameter        LATE_REDIRECT = 0,
+    parameter        LATE_REDIRECT = 1,
     parameter        FWD_REG       = 1,
     parameter        BPRED         = 1,
     parameter        BTB_ENTRIES   = 16

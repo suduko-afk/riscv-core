@@ -4,18 +4,18 @@ Direct-mapped I- and D-caches, 16-byte lines, main memory latency 10 cycles. D-c
 
 | Program | Caches (I = D) | CPI | I$ hit rate | D$ load hit rate | I$ stall cycles | D$ stall cycles | Stores (write-through) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| cachebench | none (ideal 1-cycle memory) | 1.32 | - | - | 0 | 0 | - |
-| cachebench | 256 B | 2.28 | 97.0% | 80.5% | 17763 | 15757 | 1027 |
-| cachebench | 1024 B | 1.89 | 98.5% | 88.9% | 9194 | 10765 | 1027 |
-| cachebench | 4096 B | 1.53 | 99.8% | 97.2% | 1358 | 5773 | 1027 |
-| bench | none (ideal 1-cycle memory) | 1.30 | - | - | 0 | 0 | - |
-| bench | 256 B | 1.80 | 99.8% | 94.5% | 561 | 7990 | 1692 |
-| bench | 1024 B | 1.76 | 99.8% | 97.4% | 569 | 7168 | 1692 |
-| bench | 4096 B | 1.76 | 99.8% | 97.4% | 569 | 7168 | 1692 |
-| fib | none (ideal 1-cycle memory) | 1.27 | - | - | 0 | 0 | - |
-| fib | 256 B | 2.79 | 92.2% | 91.9% | 11892 | 3021 | 442 |
-| fib | 1024 B | 1.84 | 98.2% | 91.9% | 2480 | 3086 | 442 |
-| fib | 4096 B | 1.71 | 99.1% | 93.5% | 1229 | 3095 | 442 |
+| cachebench | none (ideal 1-cycle memory) | 1.01 | - | - | 0 | 0 | - |
+| cachebench | 256 B | 2.01 | 96.1% | 80.5% | 17785 | 17276 | 1027 |
+| cachebench | 1024 B | 1.62 | 98.0% | 88.9% | 9203 | 12284 | 1027 |
+| cachebench | 4096 B | 1.25 | 99.7% | 97.2% | 1354 | 7292 | 1027 |
+| bench | none (ideal 1-cycle memory) | 1.04 | - | - | 0 | 0 | - |
+| bench | 256 B | 1.72 | 99.7% | 94.5% | 583 | 10894 | 1692 |
+| bench | 1024 B | 1.67 | 99.7% | 97.4% | 578 | 10087 | 1692 |
+| bench | 4096 B | 1.67 | 99.7% | 97.4% | 578 | 10087 | 1692 |
+| fib | none (ideal 1-cycle memory) | 1.08 | - | - | 0 | 0 | - |
+| fib | 256 B | 2.65 | 90.4% | 91.9% | 12187 | 3311 | 442 |
+| fib | 1024 B | 1.70 | 97.6% | 91.9% | 2763 | 3374 | 442 |
+| fib | 4096 B | 1.55 | 99.0% | 93.5% | 1224 | 3398 | 442 |
 
 ## Write buffer
 
@@ -23,15 +23,15 @@ Direct-mapped I- and D-caches, 16-byte lines, main memory latency 10 cycles. D-c
 
 | Program | Write buffer depth | CPI | D$ stall cycles | Stores |
 |---|---:|---:|---:|---:|
-| cachebench | none | 2.13 | 19006 | 1027 |
-| cachebench | 1 | 1.91 | 11304 | 1027 |
-| cachebench | 2 | 1.89 | 10765 | 1027 |
-| cachebench | 4 | 1.89 | 10759 | 1027 |
-| bench | none | 2.56 | 20889 | 1692 |
-| bench | 1 | 1.85 | 8793 | 1692 |
-| bench | 2 | 1.76 | 7168 | 1692 |
-| bench | 4 | 1.75 | 7054 | 1692 |
-| fib | none | 2.11 | 5837 | 442 |
-| fib | 1 | 1.94 | 4184 | 442 |
-| fib | 2 | 1.84 | 3086 | 442 |
-| fib | 4 | 1.78 | 2444 | 442 |
+| cachebench | none | 1.81 | 19006 | 1027 |
+| cachebench | 1 | 1.65 | 13344 | 1027 |
+| cachebench | 2 | 1.62 | 12284 | 1027 |
+| cachebench | 4 | 1.62 | 12263 | 1027 |
+| bench | none | 2.30 | 20889 | 1692 |
+| bench | 1 | 1.77 | 11795 | 1692 |
+| bench | 2 | 1.67 | 10087 | 1692 |
+| bench | 4 | 1.66 | 9974 | 1692 |
+| fib | none | 1.95 | 5837 | 442 |
+| fib | 1 | 1.80 | 4384 | 442 |
+| fib | 2 | 1.70 | 3374 | 442 |
+| fib | 4 | 1.65 | 2688 | 442 |

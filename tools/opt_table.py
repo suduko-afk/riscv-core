@@ -24,7 +24,7 @@ VERSIONS = [  # (name, FWD_REG, LATE_REDIRECT)
 
 
 def cpi(program, fwd, lr):
-    params = f"FWD_REG={fwd} LATE_REDIRECT={lr}"
+    params = f"BPRED=0 FWD_REG={fwd} LATE_REDIRECT={lr}"
     hexf = ROOT / "sw" / "build" / f"{program}.hex"
     assert hexf.exists(), f"{hexf} missing: run ./run_tests.sh first"
     out = subprocess.run(["make", "-C", str(ROOT / "tb"), "BLOCK=soc_pipe", f"HEX={hexf}",
@@ -37,11 +37,11 @@ def cpi(program, fwd, lr):
 
 def synth(fwd, lr, seed):
     env = dict(os.environ, SEED=str(seed))
-    r = subprocess.run([str(ROOT / "syn" / "synth.sh"), "core_pipe", "50",
+    r = subprocess.run([str(ROOT / "syn" / "synth.sh"), "core_pipe", "50", "BPRED=0",
                         f"FWD_REG={fwd}", f"LATE_REDIRECT={lr}"],
                        capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
-    name = f"core_pipe_FWD_REG-{fwd}_LATE_REDIRECT-{lr}"
+    name = f"core_pipe_BPRED-0_FWD_REG-{fwd}_LATE_REDIRECT-{lr}"
     return json.loads((ROOT / "syn" / "build" / name / "summary.json").read_text())
 
 
