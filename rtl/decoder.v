@@ -2,7 +2,12 @@
 // Inputs are the instruction's opcode, funct3 and funct7 fields.
 // Illegal or unsupported instructions (including ECALL/EBREAK for now)
 // raise `illegal` and turn off every side effect.
-module decoder (
+// MEXT=1 also decodes the M extension (OP with funct7 = 0000001): is_muldiv
+// tells the core to take the result from the multiply/divide unit. MEXT=0
+// (the default, used by the single-cycle core) keeps those illegal.
+module decoder #(
+    parameter MEXT = 0
+) (
     input  wire [6:0] opcode,
     input  wire [2:0] funct3,
     input  wire [6:0] funct7,
@@ -16,6 +21,7 @@ module decoder (
     output reg        is_branch,
     output reg        is_jal,
     output reg        is_jalr,
+    output reg        is_muldiv,  // M extension: result comes from muldiv.v
     output wire       illegal
 );
     localparam [6:0] OP_LOAD   = 7'b0000011;
@@ -51,6 +57,7 @@ module decoder (
         reg_we = 1'b0;     wb_sel = WB_ALU;
         mem_re = 1'b0;     mem_we = 1'b0;
         is_branch = 1'b0;  is_jal = 1'b0;  is_jalr = 1'b0;
+        is_muldiv = 1'b0;
         bad = 1'b0;
 
         case (opcode)
@@ -66,7 +73,9 @@ module decoder (
                     3'b110:  alu_op = ALU_OR;
                     default: alu_op = ALU_AND;
                 endcase
-                if (funct3 == 3'b000 || funct3 == 3'b101)
+                if (MEXT != 0 && funct7 == 7'b0000001)
+                    is_muldiv = 1'b1;             // all 8 funct3 values are defined
+                else if (funct3 == 3'b000 || funct3 == 3'b101)
                     bad = (funct7 != 7'b0000000) && (funct7 != 7'b0100000);
                 else
                     bad = (funct7 != 7'b0000000);
@@ -144,6 +153,7 @@ module decoder (
             reg_we = 1'b0;     wb_sel = WB_ALU;
             mem_re = 1'b0;     mem_we = 1'b0;
             is_branch = 1'b0;  is_jal = 1'b0;  is_jalr = 1'b0;
+            is_muldiv = 1'b0;
         end
     end
 endmodule

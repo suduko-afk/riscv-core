@@ -4,9 +4,11 @@
 Run ./run_tests.sh first (it writes sw/build/<prog>.soc_pipe.perf.json), then:
     python3 tools/cpi_table.py            # prints the table, saves docs/cpi.md
 Every cycle is accounted for:
-    cycles = instructions + load-use stalls + redirect cycles + fill/drain
+    cycles = instructions + load-use stalls + redirect cycles
+             + multiply/divide stalls + fill/drain
 (redirect = a branch/jump the pipeline corrects in EX: 2 cycles, +1 with
-LATE_REDIRECT; with the branch predictor only mispredicted ones redirect)
+LATE_REDIRECT; with the branch predictor only mispredicted ones redirect;
+M extension: a multiply holds EX for 1 extra cycle, a divide for 34)
 """
 import json
 from pathlib import Path
@@ -20,9 +22,10 @@ def row(name, p):
     i, c = p["instructions"], p["cycles"]
     s, b = p.get("load_use_stalls", 0), p.get("taken_branches_jumps", 0)
     bc = 2 * b + p.get("late_redirect_kills", 0)        # branch penalty cycles
-    fill = c - i - s - bc
+    m = p.get("muldiv_stall_cycles", 0)
+    fill = c - i - s - bc - m
     return (f"| {name} | {i} | {c} | {c / i:.3f} | {s} ({s / i:.1%}) | "
-            f"{b} ({bc / i:.1%}) | {fill} |")
+            f"{b} ({bc / i:.1%}) | {m} ({m / i:.1%}) | {fill} |")
 
 
 def main():
@@ -35,17 +38,19 @@ def main():
     assert perf, "no perf files: run ./run_tests.sh first"
 
     lines = ["| Program | Instructions | Cycles | CPI | Load-use stalls (CPI cost) "
-             "| Redirects (CPI cost) | Fill/drain |",
-             "|---|---:|---:|---:|---:|---:|---:|"]
-    rv = {k: v for k, v in perf.items() if k.startswith("rv32ui-")}
+             "| Redirects (CPI cost) | Mul/div stalls (CPI cost) | Fill/drain |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    suites = ("rv32ui", "rv32um")
     for name, p in perf.items():
-        if name not in rv:
+        if not name.startswith(tuple(s + "-" for s in suites)):
             lines.append(row(name, p))
-    if rv:
-        total = {k: sum(p.get(k, 0) for p in rv.values())
-                 for k in ("instructions", "cycles", "load_use_stalls", "taken_branches_jumps",
-                           "late_redirect_kills")}
-        lines.append(row(f"rv32ui suite ({len(rv)} tests, total)", total))
+    for suite in suites:
+        rv = {k: v for k, v in perf.items() if k.startswith(suite + "-")}
+        if rv:
+            total = {k: sum(p.get(k, 0) for p in rv.values())
+                     for k in ("instructions", "cycles", "load_use_stalls", "taken_branches_jumps",
+                               "late_redirect_kills", "muldiv_stall_cycles")}
+            lines.append(row(f"{suite} suite ({len(rv)} tests, total)", total))
 
     table = "\n".join(lines)
     print(table)
@@ -55,6 +60,7 @@ def main():
                    "Load-use stall = 1 cycle; redirect = a branch/jump that IF "
                    "fetched past wrongly (not predicted, or mispredicted), corrected "
                    "from EX: 3 cycles with the default LATE_REDIRECT=1; "
+                   "mul/div stall = cycles a multiply (1) or divide (34) holds EX; "
                    "fill/drain = pipeline start-up and end.\n\n"
                    + table + "\n")
     print(f"\nsaved {out.relative_to(ROOT)}")

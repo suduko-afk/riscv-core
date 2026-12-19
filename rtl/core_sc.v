@@ -28,12 +28,15 @@ module core_sc #(
     wire [3:0] alu_op;
     wire [1:0] a_sel, wb_sel;
     wire       b_imm, reg_we, mem_re, mem_we, is_branch, is_jal, is_jalr, illegal;
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire       is_muldiv;           // always 0: the single-cycle core is RV32I only (MEXT=0)
+    /* verilator lint_on UNUSEDSIGNAL */
     decoder u_dec (
         .opcode(instr[6:0]), .funct3(funct3), .funct7(funct7),
         .alu_op(alu_op), .a_sel(a_sel), .b_imm(b_imm), .reg_we(reg_we),
         .wb_sel(wb_sel), .mem_re(mem_re), .mem_we(mem_we),
         .is_branch(is_branch), .is_jal(is_jal), .is_jalr(is_jalr),
-        .illegal(illegal)
+        .is_muldiv(is_muldiv), .illegal(illegal)
     );
 
     wire [31:0] imm;

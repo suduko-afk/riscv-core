@@ -27,6 +27,15 @@
 // wrong one is found in EX and costs the same 2 cycles as before. JALR is not
 // predicted (it always redirects from EX). BPRED=0: always "not taken".
 //
+// MEXT=1 (stretch goal B, the default): the M extension. MUL/MULH/MULHSU/MULHU
+// and DIV/DIVU/REM/REMU run in muldiv.v next to the ALU in EX. The
+// instruction stays in EX until the unit is ready (multiply: 1 stall cycle,
+// divide: 34): PC, IF/ID and ID/EX hold, and bubbles go into MEM, so the
+// older instructions drain normally. muldiv copies its operands in the first
+// cycle, when the forwarding muxes are still correct for this instruction.
+// The result then goes down the pipeline like an ALU result and is forwarded
+// from MEM and WB as usual. MEXT=0: those encodings are illegal (RV32I).
+//
 // Memory stalls (Phase 4, for caches; tie imem_ready/dmem_ready to 1 for
 // plain RAM):
 //   - imem_ready=0 (I-cache miss): PC holds, a bubble goes into ID
@@ -38,7 +47,8 @@ module core_pipe #(
     parameter        LATE_REDIRECT = 1,
     parameter        FWD_REG       = 1,
     parameter        BPRED         = 1,
-    parameter        BTB_ENTRIES   = 16
+    parameter        BTB_ENTRIES   = 16,
+    parameter        MEXT          = 1
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -59,6 +69,7 @@ module core_pipe #(
     localparam LR = (LATE_REDIRECT != 0) && HZ;    // needs the hazard unit
     localparam FR = (FWD_REG != 0);
     localparam BP = (BPRED != 0) && HZ;            // needs the flush logic
+    localparam MD = (MEXT != 0);
 
     // =====================================================================
     // Pipeline registers (all written in the one always block at the end)
@@ -80,6 +91,9 @@ module core_pipe #(
     reg         ex_is_branch, ex_is_jal, ex_is_jalr, ex_illegal;
     reg         ex_fa_mem, ex_fa_wb, ex_fb_mem, ex_fb_wb;  // FWD_REG: forwarding selects
     reg         ex_pred;                                   // BPRED: IF went to the target
+    reg         ex_is_md;                                  // MEXT: multiply/divide
+    reg         ex_stale;   // EX was held for muldiv while MEM/WB moved on: its
+                            // FWD_REG selects are out of date (only for an assertion)
     /* verilator lint_off UNUSEDSIGNAL */
     reg  [31:0] ex_pred_target;                            // only for an assertion
     /* verilator lint_on UNUSEDSIGNAL */
@@ -121,13 +135,13 @@ module core_pipe #(
     wire [3:0] d_alu_op;
     wire [1:0] d_a_sel, d_wb_sel;
     wire       d_b_imm, d_reg_we, d_mem_re, d_mem_we;
-    wire       d_is_branch, d_is_jal, d_is_jalr, d_illegal;
-    decoder u_dec (
+    wire       d_is_branch, d_is_jal, d_is_jalr, d_is_md, d_illegal;
+    decoder #(.MEXT(MD)) u_dec (
         .opcode(id_op), .funct3(id_instr[14:12]), .funct7(id_instr[31:25]),
         .alu_op(d_alu_op), .a_sel(d_a_sel), .b_imm(d_b_imm), .reg_we(d_reg_we),
         .wb_sel(d_wb_sel), .mem_re(d_mem_re), .mem_we(d_mem_we),
         .is_branch(d_is_branch), .is_jal(d_is_jal), .is_jalr(d_is_jalr),
-        .illegal(d_illegal)
+        .is_muldiv(d_is_md), .illegal(d_illegal)
     );
 
     wire [31:0] d_imm;
@@ -196,6 +210,23 @@ module core_pipe #(
     wire [31:0] alu_y;
     alu u_alu (.a(alu_a), .b(alu_b), .op(ex_alu_op), .y(alu_y));
 
+    // MEXT: multiply/divide unit. req is held while the instruction is in EX;
+    // it leaves EX (ack) when the result is ready and memory is not stalling.
+    wire        md_req = MD && ex_valid && !kill_ex && ex_is_md;
+    wire        md_ready;
+    wire [31:0] md_result;
+    generate if (MD) begin : g_md
+        muldiv u_md (
+            .clk(clk), .rst(rst), .req(md_req), .funct3(ex_funct3),
+            .a(fwd_a), .b(fwd_b), .ack(md_ready && !mem_busy),
+            .ready(md_ready), .result(md_result)
+        );
+    end else begin : g_no_md
+        assign md_ready  = 1'b0;
+        assign md_result = 32'd0;
+    end endgenerate
+    wire        md_stall = md_req && !md_ready;     // hold IF, ID and EX; bubble into MEM
+
     wire taken;
     branch_cmp u_br (.a(fwd_a), .b(fwd_b), .funct3(ex_funct3), .taken(taken));
 
@@ -219,7 +250,8 @@ module core_pipe #(
     wire        redirect    = LR ? redirect_q : ex_redirect;
     wire [31:0] redir_pc    = LR ? target_q   : ex_fix_pc;
     wire [31:0] ex_link   = ex_pc + 32'd4;
-    wire [31:0] ex_result = (ex_wb_sel == 2'd2) ? ex_link : alu_y;   // value for rd (non-load)
+    wire [31:0] ex_result = ex_is_md          ? md_result :          // value for rd (non-load)
+                            (ex_wb_sel == 2'd2) ? ex_link : alu_y;
     wire        flush     = HZ && redirect && !mem_busy;
 
     // Stall reasons, for the testbench's performance counters and the assertions.
@@ -227,8 +259,9 @@ module core_pipe #(
     wire        lu_stall  = load_use && !mem_busy;
     wire        if_bubble = !imem_ready && imem_req && !redirect;
     wire        lr_kill   = kill_ex && ex_valid && !mem_busy;   // extra cycle of LATE_REDIRECT
+    wire        md_wait   = md_stall && !mem_busy;               // a muldiv stall cycle
     /* verilator lint_on UNUSEDSIGNAL */
-    assign      imem_req  = !mem_busy && !load_use;
+    assign      imem_req  = !mem_busy && !load_use && !md_stall;
 
     // =====================================================================
     // MEM: data memory access
@@ -257,6 +290,7 @@ module core_pipe #(
         if (rst) begin
             pc        <= RESET_PC;
             redirect_q <= 1'b0;
+            ex_stale  <= 1'b0;
             id_valid  <= 1'b0;
             ex_valid  <= 1'b0;
             mem_valid <= 1'b0;
@@ -270,7 +304,7 @@ module core_pipe #(
                 id_valid <= !HZ && imem_ready;  // flush (no hazard unit: keep going)
                 id_pc    <= pc;
                 id_instr <= imem_rdata;
-            end else if (!load_use) begin
+            end else if (!load_use && !md_stall) begin
                 if (imem_ready) begin
                     pc       <= if_next;
                     id_valid <= 1'b1;
@@ -281,38 +315,42 @@ module core_pipe #(
                 end else begin
                     id_valid <= 1'b0;       // I-cache miss: PC holds, bubble into ID
                 end
-            end                             // load_use: hold PC and IF/ID
+            end                             // load_use, md_stall: hold PC and IF/ID
 
-            // ---- ID/EX ----
-            ex_valid     <= id_valid && !load_use && !flush;
-            ex_pc        <= id_pc;
-            ex_rs1       <= id_rs1;
-            ex_rs2       <= id_rs2;
-            ex_rd        <= id_rd;
-            ex_rdata1    <= rf_rdata1;
-            ex_rdata2    <= rf_rdata2;
-            ex_imm       <= d_imm;
-            ex_funct3    <= id_instr[14:12];
-            ex_alu_op    <= d_alu_op;
-            ex_a_sel     <= d_a_sel;
-            ex_b_imm     <= d_b_imm;
-            ex_wb_sel    <= d_wb_sel;
-            ex_reg_we    <= d_reg_we;
-            ex_mem_re    <= d_mem_re;
-            ex_mem_we    <= d_mem_we;
-            ex_is_branch <= d_is_branch;
-            ex_is_jal    <= d_is_jal;
-            ex_is_jalr   <= d_is_jalr;
-            ex_illegal   <= d_illegal;
-            ex_pred      <= id_pred;
-            ex_pred_target <= id_pred_target;
-            ex_fa_mem    <= nx_mem_fwd && ex_rd  == id_rs1;
-            ex_fa_wb     <= nx_wb_fwd  && mem_rd == id_rs1;
-            ex_fb_mem    <= nx_mem_fwd && ex_rd  == id_rs2;
-            ex_fb_wb     <= nx_wb_fwd  && mem_rd == id_rs2;
+            // ---- ID/EX (md_stall: the multiply/divide stays in EX) ----
+            ex_stale <= md_stall;
+            if (!md_stall) begin
+                ex_valid     <= id_valid && !load_use && !flush;
+                ex_pc        <= id_pc;
+                ex_rs1       <= id_rs1;
+                ex_rs2       <= id_rs2;
+                ex_rd        <= id_rd;
+                ex_rdata1    <= rf_rdata1;
+                ex_rdata2    <= rf_rdata2;
+                ex_imm       <= d_imm;
+                ex_funct3    <= id_instr[14:12];
+                ex_alu_op    <= d_alu_op;
+                ex_a_sel     <= d_a_sel;
+                ex_b_imm     <= d_b_imm;
+                ex_wb_sel    <= d_wb_sel;
+                ex_reg_we    <= d_reg_we;
+                ex_mem_re    <= d_mem_re;
+                ex_mem_we    <= d_mem_we;
+                ex_is_branch <= d_is_branch;
+                ex_is_jal    <= d_is_jal;
+                ex_is_jalr   <= d_is_jalr;
+                ex_illegal   <= d_illegal;
+                ex_pred      <= id_pred;
+                ex_pred_target <= id_pred_target;
+                ex_is_md     <= d_is_md;
+                ex_fa_mem    <= nx_mem_fwd && ex_rd  == id_rs1;
+                ex_fa_wb     <= nx_wb_fwd  && mem_rd == id_rs1;
+                ex_fb_mem    <= nx_mem_fwd && ex_rd  == id_rs2;
+                ex_fb_wb     <= nx_wb_fwd  && mem_rd == id_rs2;
+            end
 
             // ---- EX/MEM ----
-            mem_valid      <= ex_valid && !kill_ex;
+            mem_valid      <= ex_valid && !kill_ex && !md_stall;
             mem_pc         <= ex_pc;
             mem_rd         <= ex_rd;
             mem_alu_y      <= alu_y;
@@ -340,7 +378,7 @@ module core_pipe #(
     // edge in every simulation (the tb Makefile defines ASSERTIONS). A failure
     // stops the simulation with $fatal. p_* = the value one cycle earlier.
     // =====================================================================
-    reg        p_ok, p_load_use, p_flush, p_mem_busy, p_if_bubble, p_lr_kill;
+    reg        p_ok, p_load_use, p_flush, p_mem_busy, p_if_bubble, p_lr_kill, p_md_wait;
     reg        p_id_valid, p_ex_valid, p_mem_valid, p_wb_valid;
     reg [31:0] p_pc, p_id_pc, p_id_instr, p_target, p_ex_pc, p_mem_alu_y, p_wb_value;
     always @(posedge clk) begin
@@ -350,6 +388,7 @@ module core_pipe #(
         p_mem_busy  <= mem_busy;
         p_if_bubble <= if_bubble && !load_use && !mem_busy;
         p_lr_kill   <= lr_kill;
+        p_md_wait   <= md_wait;
         p_id_valid  <= id_valid;
         p_ex_valid  <= ex_valid;
         p_mem_valid <= mem_valid;
@@ -380,7 +419,7 @@ module core_pipe #(
                     else $fatal(1, "SVA: x0 forwarded as %h (rs2, pc %h)", fwd_b, ex_pc);
             end
             // FWD_REG: the selects decided in ID match what EX would decide now.
-            if (FR && ex_valid) begin
+            if (FR && ex_valid && !ex_stale) begin
                 assert (ex_fa_mem == (mem_fwd && mem_rd == ex_rs1) && ex_fa_wb == (wb_fwd && wb_rd == ex_rs1) &&
                         ex_fb_mem == (mem_fwd && mem_rd == ex_rs2) && ex_fb_wb == (wb_fwd && wb_rd == ex_rs2))
                     else $fatal(1, "SVA: precomputed forwarding select is wrong (pc %h)", ex_pc);
@@ -394,6 +433,11 @@ module core_pipe #(
             // A stall and a redirect never happen together (only one is in EX).
             assert (!(load_use && redirect))
                 else $fatal(1, "SVA: load-use stall and redirect in the same cycle");
+            // MEXT: a multiply/divide in EX is never a load and never redirects.
+            assert (!(md_stall && (load_use || redirect)))
+                else $fatal(1, "SVA: muldiv stall together with a load-use stall or redirect");
+            assert (MD || !ex_valid || !ex_is_md)
+                else $fatal(1, "SVA: muldiv instruction in EX with MEXT=0 (pc %h)", ex_pc);
             // Bubbles have no side effects; fetch is always word-aligned.
             assert (mem_valid || (dmem_wstrb == 4'b0000 && !dmem_re))
                 else $fatal(1, "SVA: memory access from a bubble");
@@ -425,6 +469,14 @@ module core_pipe #(
             if (p_if_bubble) begin
                 assert (pc == p_pc && !id_valid)
                     else $fatal(1, "SVA: I-cache miss did not hold the PC (pc %h)", p_pc);
+            end
+            // MEXT: while muldiv works, IF, ID and EX hold and a bubble goes into MEM.
+            if (p_md_wait) begin
+                assert (pc === p_pc && id_pc === p_id_pc && id_instr === p_id_instr &&
+                        id_valid === p_id_valid && ex_pc === p_ex_pc && ex_valid)
+                    else $fatal(1, "SVA: front of the pipeline moved during a muldiv stall (pc %h)", p_ex_pc);
+                assert (!mem_valid)
+                    else $fatal(1, "SVA: no bubble in MEM during a muldiv stall (pc %h)", p_ex_pc);
             end
             // LATE_REDIRECT: the instruction behind the branch never reaches MEM.
             if (p_lr_kill) begin
