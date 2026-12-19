@@ -20,6 +20,11 @@
 // the ID/EX register, so EX only has a 3:1 mux in front of the ALU instead of
 // register-number comparisons. Same behaviour, same CPI, shorter EX path.
 //
+// BPRED=1 (stretch goal A, the default): a 16-entry BTB with 2-bit counters
+// (bpred.v) predicts branches and JALs in IF. A correct guess costs nothing; a
+// wrong one is found in EX and costs the same 2 cycles as before. JALR is not
+// predicted (it always redirects from EX). BPRED=0: always "not taken".
+//
 // Memory stalls (Phase 4, for caches; tie imem_ready/dmem_ready to 1 for
 // plain RAM):
 //   - imem_ready=0 (I-cache miss): PC holds, a bubble goes into ID
@@ -29,7 +34,9 @@ module core_pipe #(
     parameter [31:0] RESET_PC    = 32'h0000_0000,
     parameter        HAZARD_UNIT = 1,
     parameter        LATE_REDIRECT = 0,
-    parameter        FWD_REG       = 1
+    parameter        FWD_REG       = 1,
+    parameter        BPRED         = 1,
+    parameter        BTB_ENTRIES   = 16
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -49,6 +56,7 @@ module core_pipe #(
     localparam HZ = (HAZARD_UNIT != 0);
     localparam LR = (LATE_REDIRECT != 0) && HZ;    // needs the hazard unit
     localparam FR = (FWD_REG != 0);
+    localparam BP = (BPRED != 0) && HZ;            // needs the flush logic
 
     // =====================================================================
     // Pipeline registers (all written in the one always block at the end)
@@ -57,6 +65,8 @@ module core_pipe #(
     // IF/ID
     reg         id_valid;
     reg  [31:0] id_pc, id_instr;
+    reg         id_pred;                // IF predicted taken (BPRED)
+    reg  [31:0] id_pred_target;
     // ID/EX
     reg         ex_valid;
     reg  [31:0] ex_pc, ex_rdata1, ex_rdata2, ex_imm;
@@ -67,6 +77,10 @@ module core_pipe #(
     reg         ex_b_imm, ex_reg_we, ex_mem_re, ex_mem_we;
     reg         ex_is_branch, ex_is_jal, ex_is_jalr, ex_illegal;
     reg         ex_fa_mem, ex_fa_wb, ex_fb_mem, ex_fb_wb;  // FWD_REG: forwarding selects
+    reg         ex_pred;                                   // BPRED: IF went to the target
+    /* verilator lint_off UNUSEDSIGNAL */
+    reg  [31:0] ex_pred_target;                            // only for an assertion
+    /* verilator lint_on UNUSEDSIGNAL */
     // EX/MEM
     reg         mem_valid;
     reg  [31:0] mem_alu_y, mem_result, mem_store_data;
@@ -87,6 +101,12 @@ module core_pipe #(
     // IF
     // =====================================================================
     assign imem_addr = pc;
+
+    // BPRED: guess the next PC from the BTB (else pc + 4).
+    wire        bp_taken;
+    wire [31:0] bp_target;
+    wire        if_pred = BP && bp_taken;
+    wire [31:0] if_next = if_pred ? bp_target : pc + 32'd4;
 
     // =====================================================================
     // ID: decode, immediates, register read, load-use detection
@@ -177,11 +197,25 @@ module core_pipe #(
     wire taken;
     branch_cmp u_br (.a(fwd_a), .b(fwd_b), .funct3(ex_funct3), .taken(taken));
 
-    wire        ex_redirect = ex_valid && !kill_ex && (ex_is_jal || ex_is_jalr || (ex_is_branch && taken));
+    // ex_taken: the PC really goes to ex_target. Without BPRED, IF always
+    // guessed "not taken"; with it, IF guessed ex_pred (and for a branch or JAL
+    // a BTB hit always holds this instruction's own, fixed target).
+    wire        ex_taken    = ex_is_jal || ex_is_jalr || (ex_is_branch && taken);
+    wire        ex_guess    = BP && ex_pred;
+    wire        ex_redirect = ex_valid && !kill_ex && (ex_taken != ex_guess);
     wire [31:0] ex_target   = ex_is_jalr ? {alu_y[31:1], 1'b0} : alu_y;
+    wire [31:0] ex_fix_pc   = ex_taken ? ex_target : ex_pc + 32'd4;   // where IF should be
+
+    // BPRED: train the BTB with every branch and JAL as it leaves EX.
+    bpred #(.ENTRIES(BTB_ENTRIES)) u_bp (
+        .clk(clk), .rst(rst),
+        .if_pc(pc), .pred_taken(bp_taken), .pred_target(bp_target),
+        .upd_valid(BP && ex_valid && !kill_ex && !mem_busy && (ex_is_branch || ex_is_jal)),
+        .upd_pc(ex_pc), .upd_jump(ex_is_jal), .upd_taken(ex_taken), .upd_target(ex_target)
+    );
     // What steers the PC this cycle: EX's decision now, or last cycle's (registered).
     wire        redirect    = LR ? redirect_q : ex_redirect;
-    wire [31:0] redir_pc    = LR ? target_q   : ex_target;
+    wire [31:0] redir_pc    = LR ? target_q   : ex_fix_pc;
     wire [31:0] ex_link   = ex_pc + 32'd4;
     wire [31:0] ex_result = (ex_wb_sel == 2'd2) ? ex_link : alu_y;   // value for rd (non-load)
     wire        flush     = HZ && redirect && !mem_busy;
@@ -227,7 +261,7 @@ module core_pipe #(
             wb_valid  <= 1'b0;
         end else if (!mem_busy) begin       // mem_busy: every stage holds
             redirect_q <= LR && ex_redirect;  // only used when LATE_REDIRECT=1
-            target_q   <= ex_target;
+            target_q   <= ex_fix_pc;
             // ---- PC + IF/ID ----
             if (redirect) begin
                 pc       <= redir_pc;
@@ -236,10 +270,12 @@ module core_pipe #(
                 id_instr <= imem_rdata;
             end else if (!load_use) begin
                 if (imem_ready) begin
-                    pc       <= pc + 32'd4;
+                    pc       <= if_next;
                     id_valid <= 1'b1;
                     id_pc    <= pc;
                     id_instr <= imem_rdata;
+                    id_pred  <= if_pred;
+                    id_pred_target <= bp_target;
                 end else begin
                     id_valid <= 1'b0;       // I-cache miss: PC holds, bubble into ID
                 end
@@ -266,6 +302,8 @@ module core_pipe #(
             ex_is_jal    <= d_is_jal;
             ex_is_jalr   <= d_is_jalr;
             ex_illegal   <= d_illegal;
+            ex_pred      <= id_pred;
+            ex_pred_target <= id_pred_target;
             ex_fa_mem    <= nx_mem_fwd && ex_rd  == id_rs1;
             ex_fa_wb     <= nx_wb_fwd  && mem_rd == id_rs1;
             ex_fb_mem    <= nx_mem_fwd && ex_rd  == id_rs2;
@@ -344,6 +382,12 @@ module core_pipe #(
                 assert (ex_fa_mem == (mem_fwd && mem_rd == ex_rs1) && ex_fa_wb == (wb_fwd && wb_rd == ex_rs1) &&
                         ex_fb_mem == (mem_fwd && mem_rd == ex_rs2) && ex_fb_wb == (wb_fwd && wb_rd == ex_rs2))
                     else $fatal(1, "SVA: precomputed forwarding select is wrong (pc %h)", ex_pc);
+            end
+            // BPRED: a correct "taken" guess went to the right address.
+            if (BP && ex_valid && !kill_ex && ex_pred && ex_taken) begin
+                assert (ex_pred_target == ex_target)
+                    else $fatal(1, "SVA: predicted target %h, real target %h (pc %h)",
+                                ex_pred_target, ex_target, ex_pc);
             end
             // A stall and a redirect never happen together (only one is in EX).
             assert (!(load_use && redirect))
