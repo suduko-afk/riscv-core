@@ -59,6 +59,9 @@ for v in "FWD_REG=0" "LATE_REDIRECT=1"; do
         [ -f "sw/build/$n.hex" ] && run "var $n" "sw/build/$n.hex" soc_pipe "PARAMS=$v"
     done
 done
+for n in wbuf bench; do                 # caches without the write buffer
+    [ -f "sw/build/$n.hex" ] && run "var $n" "sw/build/$n.hex" soc_cache "PARAMS=WBUF_DEPTH=0"
+done
 
 # Official riscv-tests rv32ui suite on every SoC, checked against the ISA model.
 # Skipped on purpose: fence_i (needs Zifencei) and ma_data (misaligned

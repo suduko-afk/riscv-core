@@ -1,5 +1,7 @@
 /* verilator lint_off UNUSEDSIGNAL */
 // Phase 4 SoC: pipelined core + I-cache + D-cache + slow main memory.
+// WBUF_DEPTH > 0 puts a write buffer between the D-cache and memory (stretch
+// goal): stores no longer wait for memory. WBUF_DEPTH = 0: no write buffer.
 // Addresses below 16 KB go through the caches to mem_model. A store to
 // 0x1000_2000 (uncached) is captured in `result` and sets `done`: test
 // programs use it to report 1 = pass, or (source line << 1) | 1 = fail.
@@ -8,7 +10,8 @@ module soc_cache #(
     parameter ICACHE_BYTES = 1024,
     parameter DCACHE_BYTES = 1024,
     parameter LINE_BYTES   = 16,
-    parameter MEM_LATENCY  = 10
+    parameter MEM_LATENCY  = 10,
+    parameter WBUF_DEPTH   = 2
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -59,13 +62,41 @@ module soc_cache #(
     assign dmem_ready = in_ram ? dc_ready : 1'b1;     // I/O completes at once
     assign dmem_rdata = in_ram ? dc_rdata : 32'd0;
 
+    // ---- optional write buffer between the D-cache and memory ----
+    wire                    mm_req_valid, mm_req_ready, mm_req_we, mm_resp_valid;
+    wire [31:0]             mm_req_addr, mm_req_wdata;
+    wire [3:0]              mm_req_wstrb;
+    wire [LINE_BYTES*8-1:0] mm_resp_data;
+    generate
+        if (WBUF_DEPTH > 0) begin : g_wbuf
+            wbuf #(.DEPTH(WBUF_DEPTH), .LINE_BYTES(LINE_BYTES)) u_wbuf (
+                .clk(clk), .rst(rst),
+                .up_req_valid(dm_req_valid), .up_req_ready(dm_req_ready), .up_req_we(dm_req_we),
+                .up_req_addr(dm_req_addr), .up_req_wdata(dm_req_wdata), .up_req_wstrb(dm_req_wstrb),
+                .up_resp_valid(dm_resp_valid), .up_resp_data(dm_resp_data),
+                .dn_req_valid(mm_req_valid), .dn_req_ready(mm_req_ready), .dn_req_we(mm_req_we),
+                .dn_req_addr(mm_req_addr), .dn_req_wdata(mm_req_wdata), .dn_req_wstrb(mm_req_wstrb),
+                .dn_resp_valid(mm_resp_valid), .dn_resp_data(mm_resp_data)
+            );
+        end else begin : g_direct
+            assign mm_req_valid  = dm_req_valid;
+            assign dm_req_ready  = mm_req_ready;
+            assign mm_req_we     = dm_req_we;
+            assign mm_req_addr   = dm_req_addr;
+            assign mm_req_wdata  = dm_req_wdata;
+            assign mm_req_wstrb  = dm_req_wstrb;
+            assign dm_resp_valid = mm_resp_valid;
+            assign dm_resp_data  = mm_resp_data;
+        end
+    endgenerate
+
     mem_model #(.WORDS(4096), .LINE_BYTES(LINE_BYTES), .LATENCY(MEM_LATENCY)) u_mem (
         .clk(clk), .rst(rst),
         .i_req_valid(im_req_valid), .i_req_ready(im_req_ready), .i_req_addr(im_req_addr),
         .i_resp_valid(im_resp_valid), .i_resp_data(im_resp_data),
-        .d_req_valid(dm_req_valid), .d_req_ready(dm_req_ready), .d_req_we(dm_req_we),
-        .d_req_addr(dm_req_addr), .d_req_wdata(dm_req_wdata), .d_req_wstrb(dm_req_wstrb),
-        .d_resp_valid(dm_resp_valid), .d_resp_data(dm_resp_data)
+        .d_req_valid(mm_req_valid), .d_req_ready(mm_req_ready), .d_req_we(mm_req_we),
+        .d_req_addr(mm_req_addr), .d_req_wdata(mm_req_wdata), .d_req_wstrb(mm_req_wstrb),
+        .d_resp_valid(mm_resp_valid), .d_resp_data(mm_resp_data)
     );
 
     // ---- test result register ("tohost") ----

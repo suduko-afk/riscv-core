@@ -20,9 +20,9 @@ and the FPGA numbers come from place-and-route for a named device (see
 |---|---|
 | ISA | RV32I (all 37 instructions; FENCE as a no-op; ECALL/EBREAK and misaligned accesses trap) |
 | Pipeline | IF, ID, EX, MEM, WB; forwarding MEM->EX and WB->EX, WB->ID through the register file; 1-cycle load-use stall; branches resolved in EX (2-cycle penalty) |
-| Verification | Python ISA model compares **every register write**; riscv-tests rv32ui **41/41 on all 4 SoCs**; directed hazard test; SystemVerilog assertions; planted-bug checks |
+| Verification | Python ISA model compares **every register write**; riscv-tests rv32ui **41/41 on all 4 SoCs**; directed hazard and write-buffer tests; SystemVerilog assertions; planted-bug checks |
 | Performance | CPI **1.30** on a mixed benchmark; **73.4 MHz** median Fmax on ECP5-25F; **56.4 MIPS** |
-| Memory system | direct-mapped I-cache and D-cache (write-through, no-write-allocate), 16-byte lines, memory model with 10-cycle latency, valid/ready handshakes |
+| Memory system | direct-mapped I-cache and D-cache (write-through, no-write-allocate) + 2-entry write buffer, 16-byte lines, memory model with 10-cycle latency, valid/ready handshakes |
 | SoC | address decoder, 16 KB RAM, UART TX 8N1 @ 115200, 8-bit GPIO, test finisher |
 
 ## Block diagram
@@ -111,18 +111,36 @@ because GCC schedules loads away from their uses.
 
 ### Caches ([docs/cache.md](docs/cache.md))
 
-Direct-mapped I- and D-caches, 16-byte lines, 10-cycle memory, `cachebench` (code and
+Direct-mapped I- and D-caches, 16-byte lines, 10-cycle memory, 2-entry write buffer, `cachebench` (code and
 data working sets of 256 B to 2 KB):
 
 | Caches (I = D) | I$ hit rate | D$ load hit rate | CPI |
 |---|---:|---:|---:|
 | none (ideal 1-cycle memory) | - | - | 1.32 |
-| 256 B | 97.0% | 80.5% | 2.51 |
-| 1 KB | 98.5% | 88.9% | 2.13 |
-| 4 KB | 99.8% | 97.2% | 1.76 |
+| 256 B | 97.0% | 80.5% | 2.28 |
+| 1 KB | 98.5% | 88.9% | 1.89 |
+| 4 KB | 99.8% | 97.2% | 1.53 |
 
-With write-through, every store waits for memory: in `bench` about half of all cycles
-are store stalls. A write buffer is the obvious next optimization.
+### Write buffer (stretch goal)
+
+Without it, every write-through store waits for memory: in `bench` about half of all
+cycles were store stalls. `rtl/wbuf.v` is a small FIFO between the D-cache and memory:
+a store is accepted in 1 cycle and written in the background; a load miss waits until
+the FIFO is empty, so it never reads stale data. `bench`, 1 KB caches:
+
+| Write buffer depth | CPI | D$ stall cycles |
+|---|---:|---:|
+| none | 2.56 | 20889 |
+| 1 | 1.85 | 8793 |
+| 2 | 1.76 | 7168 |
+| 4 | 1.75 | 7054 |
+
+Depth 2 gives **31% lower CPI** (2.56 -> 1.76) and 66% fewer D-cache stall cycles;
+depth 4 adds almost nothing, so 2 is the default (`WBUF_DEPTH`, 0 = no buffer).
+
+Verification: a planted bug that lets a load overtake a buffered store passed
+`bench` and all of rv32ui, so I wrote a directed test, `sw/tests/wbuf.S`, that
+catches it (it is also caught by an assertion).
 
 ## Verification
 
@@ -165,6 +183,9 @@ are store stalls. A write buffer is the obvious next optimization.
 * **Write-through, no-write-allocate D-cache:** simplest correct policy; its cost is
   measured and documented. The I-cache is not kept coherent with stores, so
   self-modifying code (`fence.i`) is not supported.
+* **Write buffer: loads wait until it is empty** instead of searching it for a
+  matching address. Simpler and always correct; the cost is small because the
+  buffer drains quickly.
 * **UART stores wait while the transmitter is busy** (valid/ready): no polling loop in
   software, and the ISA model's trace stays identical to the RTL's.
 * **One clock, separate combinational (`always @(*)`) and sequential (non-blocking)
@@ -202,7 +223,7 @@ every push.
 
 ```
 rtl/    core_sc.v, core_pipe.v, alu, regfile, immgen, decoder, branch_cmp, lsu,
-        icache, dcache, mem_model, uart_tx, ram, soc_sc/soc_pipe/soc_cache/soc_top
+        icache, dcache, wbuf, mem_model, uart_tx, ram, soc_sc/soc_pipe/soc_cache/soc_top
 tb/     cocotb tests; soc_check.py = shared run-and-compare-with-the-model harness
 sw/     crt0.S + link.ld (bare-metal C), tests/*.S, c/*.c, io/hello.c, rvtest/ (riscv-tests env)
 tools/  iss.py (golden model), table generators
@@ -212,5 +233,5 @@ docs/   spec.md, measured tables, waveform
 
 ## Roadmap
 
-Write buffer for the D-cache; synchronous-read fetch for block RAM; 2-bit branch
+Synchronous-read fetch for block RAM; 2-bit branch
 predictor + BTB; M extension; CSRs and interrupts; 2-way set-associative D-cache.
