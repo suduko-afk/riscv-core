@@ -65,6 +65,16 @@ for s in sw/tests/*.S sw/c/*.c sw/io/*.c sw/demo/*.S sw/mext/*.S sw/build/mrando
     esac
 done
 
+# C programs that multiply and divide, built again for rv32im (stretch goal B):
+# the rv32i build above uses libgcc's software routines, this one the M unit.
+for s in sw/c/mbench.c; do
+    n=$(basename "${s%.c}")_m
+    if ! MARCH=rv32im OUT_NAME=$n sw/build_c.sh "$s" > "sw/build/$n.log" 2>&1; then
+        echo "c $n: BUILD FAILED"; tail -5 "sw/build/$n.log"; fail=1; continue
+    fi
+    for soc in $MSOCS; do run "c $n" "sw/build/$n.hex" $soc; done
+done
+
 # Phase 6 versions of the pipeline (non-default parameters) stay tested too.
 for v in "FWD_REG=0" "LATE_REDIRECT=0" "BPRED=0 LATE_REDIRECT=0"; do
     for n in hazards fib bench muldiv mrandom1; do
