@@ -2,11 +2,12 @@
 
 ![tests](https://github.com/suduko-afk/riscv-core/actions/workflows/tests.yml/badge.svg)
 
-A 5-stage pipelined **RV32I** RISC-V core in Verilog, with direct-mapped I/D caches,
+A 5-stage pipelined **RV32IM** RISC-V core in Verilog (base integer ISA + the M
+multiply/divide extension), with direct-mapped I/D caches,
 a memory-mapped **UART TX (115200 baud) and GPIO**, a C toolchain flow, and a
 self-checking verification environment: every register write of the RTL is compared
-against a Python golden ISA model. The core passes the official **riscv-tests rv32ui**
-suite and prints **"Hello from RISC-V"** from a compiled C program, decoded from the
+against a Python golden ISA model. The core passes the official **riscv-tests rv32ui and
+rv32um** suites and prints **"Hello from RISC-V"** from a compiled C program, decoded from the
 UART pin in simulation. It is synthesized and placed-and-routed for a Lattice ECP5 FPGA
 with the open-source Yosys + nextpnr flow.
 
@@ -18,10 +19,10 @@ and the FPGA numbers come from place-and-route for a named device (see
 
 | | |
 |---|---|
-| ISA | RV32I (all 37 instructions; FENCE as a no-op; ECALL/EBREAK and misaligned accesses trap) |
+| ISA | RV32I (all 37 instructions; FENCE as a no-op; ECALL/EBREAK and misaligned accesses trap) + **M extension** (multiply on 4 DSP blocks, pipelined; divide 1 bit per cycle). The single-cycle reference core is RV32I only |
 | Pipeline | IF, ID, EX, MEM, WB; forwarding MEM->EX and WB->EX, WB->ID through the register file; 1-cycle load-use stall; 16-entry BTB + 2-bit branch predictor in IF, mispredictions corrected from EX |
-| Verification | Python ISA model compares **every register write**; riscv-tests rv32ui **41/41 on all 4 SoCs**; directed hazard and write-buffer tests; SystemVerilog assertions; planted-bug checks |
-| Performance | CPI **1.04** on a mixed benchmark; **77.9 MHz** median Fmax on ECP5-25F; **74.7 MIPS** |
+| Verification | Python ISA model compares **every register write**; riscv-tests rv32ui **41/41 on all 4 SoCs**, rv32um **8/8 on the 3 pipelined SoCs**; random M-instruction streams; directed hazard and write-buffer tests; SystemVerilog assertions; planted-bug checks |
+| Performance | CPI **1.04** on a mixed benchmark; **77.9 MHz** median Fmax on ECP5-25F as RV32I (**74.7 MIPS**); the M extension makes a multiply/divide-heavy C benchmark **6.9x faster** for 6% of Fmax |
 | Memory system | direct-mapped I-cache and D-cache (write-through, no-write-allocate) + 2-entry write buffer, 16-byte lines, memory model with 10-cycle latency, valid/ready handshakes |
 | SoC | address decoder, 16 KB RAM, UART TX 8N1 @ 115200, 8-bit GPIO, test finisher |
 
@@ -29,9 +30,9 @@ and the FPGA numbers come from place-and-route for a named device (see
 
 ```mermaid
 flowchart LR
-    subgraph CORE["core_pipe: 5-stage RV32I pipeline"]
+    subgraph CORE["core_pipe: 5-stage RV32IM pipeline"]
         IFS["IF<br/>PC, BTB +<br/>branch predictor"] --> IDS["ID<br/>decoder, immgen,<br/>register file,<br/>load-use detect,<br/>forwarding select"]
-        IDS --> EXS["EX<br/>forwarding mux, ALU,<br/>branch compare"]
+        IDS --> EXS["EX<br/>forwarding mux, ALU,<br/>branch compare,<br/>multiply/divide unit"]
         EXS --> MEMS["MEM<br/>load/store unit"]
         MEMS --> WBS["WB<br/>register write"]
         MEMS -.->|forward| EXS
@@ -92,6 +93,56 @@ up in IF and trained in EX (JALR is not predicted). Fmax = median of 3 seeds:
 * Verified by a block test against a Python model of the same BTB (20,000 random lookups),
   an assertion that every correct "taken" guess went to the right address, and a planted
   bug (a wrong guess not corrected) that the ISA-model comparison catches.
+
+### M extension (stretch goal) ([docs/mext.md](docs/mext.md))
+
+`rtl/muldiv.v` sits next to the ALU in EX. A multiply or divide stays in EX until the
+result is ready while the PC, IF/ID and ID/EX hold and bubbles go into MEM, so older
+instructions drain normally; the result is then forwarded like any ALU result.
+Multiplies use one 33 x 33 signed product for all four variants (4 DSP blocks); divides
+compute one quotient bit per cycle on absolute values.
+
+**Speedup:** the same C benchmark (`sw/c/mbench.c`) built with `-march=rv32i` (software
+multiply/divide from libgcc) and `-march=rv32im`, GCC 14, ideal memory:
+
+| Kernel | Cycles rv32i | Cycles rv32im | Speedup |
+|---|---:|---:|---:|
+| 8x8 matrix multiply (MUL) | 84627 | 8415 | 10.1x |
+| print in decimal (/ and % by 10 -> MULHU) | 138635 | 8812 | 15.7x |
+| gcd + signed averages (DIV, REM, REMU) | 43876 | 16233 | 2.7x |
+| **all four kernels** | **269966** | **36965** | **7.3x** |
+
+**Cost and the optimization:** synthesized with each multiplier version, Fmax = median of
+3 seeds, run time = `mbench` cycles / Fmax:
+
+| Version | Fmax (MHz) | LUT4 | DSP | mbench run time | vs RV32I |
+|---|---:|---:|---:|---:|---:|
+| RV32I only (`MEXT=0`) | 75.2 | 2522 | 0 | 3590 µs | 1.00x |
+| product straight into EX/MEM (`MUL_PIPE=0`, multiply = 1 stall cycle) | 61.0 | 3129 | 4 | 554 µs | 6.48x |
+| product registered (`MUL_PIPE=1`, 2 stall cycles) | 65.0 | 3112 | 4 | 544 µs | 6.60x |
+| **partial products registered (`MUL_PIPE=2`, 3 stall cycles, default)** | **70.8** | 3094 | 4 | **522 µs** | **6.88x** |
+
+* **Critical path found:** with the product going straight into the EX/MEM register, the
+  multiplier (DSP blocks -> the adder chain that combines them) became the core's
+  critical path and cost 19% of Fmax.
+* **The obvious fix barely helped:** registering the product (`MUL_PIPE=1`) still leaves
+  the whole multiplier in one cycle.
+* **Fix kept (`MUL_PIPE=2`):** the 33 x 33 multiply is split into four 17 x 17 partial
+  products, one DSP block each, registered, then added in the next cycle. Each multiply
+  costs 2 more stall cycles, but Fmax is back within 6% of the RV32I core and the run
+  time is the best of the three.
+* **Next bottleneck, measured:** the divider holds EX for about half of all `mbench`
+  cycles (34 stall cycles per divide); a 2-bit-per-cycle divider is the next step.
+* **Compiler finding:** GCC 13 keeps `x / 10` as a DIVU on rv32im, GCC 14 turns it into
+  MULHU + shift. On this core that is the difference between 4.3x and 15.7x on the
+  decimal-printing kernel.
+* **Verification:** rv32um 8/8 on every pipelined SoC; a directed test of every M
+  instruction on corner values, with the expected results written from the spec; 3 random programs of 1,500 instructions that mix
+  multiply/divide with loads, stores and branches so that hazards happen all the time
+  (`tools/gen_mrandom.py`); a unit test of `muldiv.v` against a Python model with late
+  acks and cancelled instructions; assertions that the front of the pipeline holds and
+  MEM gets a bubble during every multiply/divide stall. Planted bugs (no bubble into
+  MEM, IF not held) were caught.
 
 ### Synthesis and the Phase 6 optimization ([docs/optimization.md](docs/optimization.md))
 
@@ -168,14 +219,15 @@ catches it (it is also caught by an assertion).
 
 ## Verification
 
-* **Golden model:** `tools/iss.py`, an RV32I instruction-set simulator in Python. Every
+* **Golden model:** `tools/iss.py`, an RV32IM instruction-set simulator in Python. Every
   test runs it first, then checks that the RTL makes **the same register writes
   (pc, rd, value) in the same order**; the first difference fails the test and names
   the instruction. The model itself passes the official rv32ui suite, and matched
   native x86 on a 179,000-instruction random program.
 * **Official tests:** riscv-tests **rv32ui, 41/41 on every SoC** (single-cycle,
   pipeline, caches, I/O). Skipped on purpose: `fence_i` (Zifencei not implemented) and
-  `ma_data` (misaligned accesses trap by design).
+  `ma_data` (misaligned accesses trap by design). **rv32um, 8/8** on the three
+  pipelined SoCs.
 * **Block tests:** cocotb tests with Python models for the ALU (corner cases + 20,000
   random), register file, immediate generator, decoder (all 131,072 opcode/funct3/
   funct7 combinations), branch comparator, load/store unit, and the branch predictor (a Python model of the
@@ -226,7 +278,8 @@ catches it (it is also caught by an assertion).
 * The 16 KB RAM and the cache arrays are read asynchronously, which maps to LUT RAM.
   Real block RAM needs a synchronous read, i.e. a fetch stage that is one cycle
   longer; that is future work.
-* RV32I only: no M extension, CSRs or interrupts yet.
+* No CSRs or interrupts yet; the single-cycle reference core is RV32I only.
+* The divider produces 1 bit per cycle, so a divide holds the pipeline for 34 cycles.
 
 ## How to run
 
@@ -235,7 +288,7 @@ Tools: Ubuntu (WSL2 is fine), Icarus Verilog, Verilator, Python 3 with `cocotb` 
 the OSS CAD Suite (Yosys, nextpnr).
 
 ```bash
-./run_tests.sh                    # lint + block tests + every program on 4 SoCs + rv32ui
+./run_tests.sh                    # lint + block tests + every program on 4 SoCs + rv32ui + rv32um
 python3 tools/cpi_table.py        # CPI breakdown         -> docs/cpi.md
 python3 tools/cache_table.py      # cache sizes            -> docs/cache.md
 syn/synth.sh core_pipe            # ECP5 synthesis, Fmax, critical path
@@ -243,6 +296,7 @@ python3 tools/opt_table.py        # Phase 6 before/after   -> docs/optimization.
 python3 tools/bpred_study.py      # predictor estimate from the ISA model
 python3 tools/bpred_table.py      # predictor CPI + Fmax   -> docs/bpred.md
 python3 tools/results_table.py    # synthesis summary      -> docs/results.md
+python3 tools/mext_table.py --synth   # M extension speedup + cost -> docs/mext.md
 make -C tb BLOCK=soc_top HEX=$PWD/sw/build/hello.hex   # just "Hello from RISC-V"
 ```
 
@@ -252,10 +306,10 @@ every push.
 ## Repository layout
 
 ```
-rtl/    core_sc.v, core_pipe.v, alu, regfile, immgen, decoder, branch_cmp, lsu,
+rtl/    core_sc.v, core_pipe.v, alu, regfile, immgen, decoder, branch_cmp, lsu, muldiv,
         icache, dcache, wbuf, bpred, mem_model, uart_tx, ram, soc_sc/soc_pipe/soc_cache/soc_top
 tb/     cocotb tests; soc_check.py = shared run-and-compare-with-the-model harness
-sw/     crt0.S + link.ld (bare-metal C), tests/*.S, c/*.c, io/hello.c, rvtest/ (riscv-tests env)
+sw/     crt0.S + link.ld (bare-metal C), tests/*.S, c/*.c, io/hello.c, mext/*.S, rvtest/ (riscv-tests env)
 tools/  iss.py (golden model), table generators
 syn/    out-of-context wrappers and synth.sh (Yosys + nextpnr, ECP5)
 docs/   spec.md, measured tables, waveform
@@ -263,4 +317,4 @@ docs/   spec.md, measured tables, waveform
 
 ## Roadmap
 
-Synchronous-read fetch for block RAM; M extension; CSRs and interrupts; 2-way set-associative D-cache.
+Synchronous-read fetch for block RAM; a faster divider (2 bits per cycle, early exit); CSRs and interrupts; 2-way set-associative D-cache.
