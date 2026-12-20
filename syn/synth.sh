@@ -17,7 +17,7 @@ case "$CORE" in                     # WRAP_FF = flip-flops in the wrapper, not t
     *) echo "unknown core: $CORE"; exit 1 ;;
 esac
 OUT=build/$NAME; mkdir -p $OUT
-SRC="../rtl/$CORE.v ../rtl/alu.v ../rtl/decoder.v ../rtl/immgen.v ../rtl/regfile.v ../rtl/branch_cmp.v ../rtl/lsu.v ../rtl/bpred.v $TOP.v"
+SRC="../rtl/$CORE.v ../rtl/alu.v ../rtl/decoder.v ../rtl/immgen.v ../rtl/regfile.v ../rtl/branch_cmp.v ../rtl/lsu.v ../rtl/bpred.v ../rtl/muldiv.v $TOP.v"
 echo "== $NAME: Yosys synthesis (synth_ecp5)"
 yosys -q -l $OUT/yosys.log -p "read_verilog -sv $SRC; $CHPARAM synth_ecp5 -top $TOP -json $OUT/$TOP.json"
 echo "== $NAME: nextpnr place and route, target $MHZ MHz"

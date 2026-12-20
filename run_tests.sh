@@ -30,6 +30,12 @@ for t in tb/test_*.py; do
     echo "test $b: ${line:-did not run}"
     case "$line" in *"FAIL=0"*) ;; *) fail=1 ;; esac
 done
+for p in 0 1; do                                # the other multiplier versions (default 2)
+    rm -f tb/results.xml
+    line=$(make -C tb BLOCK=muldiv PARAMS=MUL_PIPE=$p 2>&1 | strip | grep "TESTS=" | tr -d '*' | awk '{print $1,$2,$3,$4}')
+    echo "test muldiv MUL_PIPE=$p: ${line:-did not run}"
+    case "$line" in *"FAIL=0"*) ;; *) fail=1 ;; esac
+done
 
 # run <label> <hex> <soc> [make options]: one program on one SoC
 run() {
@@ -78,6 +84,11 @@ done
 # Phase 6 versions of the pipeline (non-default parameters) stay tested too.
 for v in "FWD_REG=0" "LATE_REDIRECT=0" "BPRED=0 LATE_REDIRECT=0"; do
     for n in hazards fib bench muldiv mrandom1; do
+        [ -f "sw/build/$n.hex" ] && run "var $n" "sw/build/$n.hex" soc_pipe "PARAMS=$v"
+    done
+done
+for v in "MUL_PIPE=0" "MUL_PIPE=1"; do  # the other multiplier versions
+    for n in muldiv mrandom1; do
         [ -f "sw/build/$n.hex" ] && run "var $n" "sw/build/$n.hex" soc_pipe "PARAMS=$v"
     done
 done

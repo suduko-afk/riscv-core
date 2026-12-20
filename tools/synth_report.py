@@ -47,6 +47,7 @@ def main():
           f"(+ {wrap_ff} in the test wrapper) / {avail('TRELLIS_FF')}")
     print(f"LUT RAM       : {used('TRELLIS_RAMW')} / {avail('TRELLIS_RAMW')}   (register file)")
     print(f"Block RAM     : {used('DP16KD')} / {avail('DP16KD')}")
+    print(f"DSP (18x18)   : {used('MULT18X18D')} / {avail('MULT18X18D')}")
     print(f"Critical path : {total:.2f} ns = {logic:.2f} ns logic ({levels} levels) "
           f"+ {total - logic:.2f} ns routing")
     print(f"  from {start}")
@@ -57,7 +58,7 @@ def main():
     (rep.parent / "summary.json").write_text(json.dumps({
         "core": core, "fmax_mhz": round(fmax, 1), "target_mhz": target,
         "luts": used("TRELLIS_COMB"), "ffs": used("TRELLIS_FF") - wrap_ff,
-        "lutram": used("TRELLIS_RAMW"), "bram": used("DP16KD"),
+        "lutram": used("TRELLIS_RAMW"), "bram": used("DP16KD"), "dsp": used("MULT18X18D"),
         "critical_ns": round(total, 2), "logic_levels": levels,
         "critical_from": start, "critical_to": end, "critical_nets": nets}, indent=1) + "\n")
 

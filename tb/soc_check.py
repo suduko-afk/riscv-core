@@ -75,7 +75,7 @@ def pipe_events(core):
             "icache_stall_cycles": val(core.if_bubble),
             "dcache_stall_cycles": val(core.mem_busy),
             "late_redirect_kills": val(core.lr_kill),   # LATE_REDIRECT: +1 cycle per taken branch
-            "muldiv_stall_cycles": val(core.md_wait)}   # MEXT: multiply 1, divide 34
+            "muldiv_stall_cycles": val(core.md_wait)}   # MEXT: multiply 1 + MUL_PIPE, divide 34
 
 
 async def run_and_compare(dut, rf_write, trap_pc, events=None, final_stats=None):

@@ -8,7 +8,8 @@ module soc_pipe #(
     parameter LATE_REDIRECT = 1,
     parameter FWD_REG       = 1,
     parameter BPRED         = 1,
-    parameter MEXT          = 1
+    parameter MEXT          = 1,
+    parameter MUL_PIPE      = 2
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -21,7 +22,7 @@ module soc_pipe #(
     wire [3:0]  dmem_wstrb;
     wire        dmem_re, imem_req, dmem_req;    // requests unused: RAM is always ready
 
-    core_pipe #(.HAZARD_UNIT(HAZARD_UNIT), .LATE_REDIRECT(LATE_REDIRECT), .FWD_REG(FWD_REG), .BPRED(BPRED), .MEXT(MEXT)) u_core (
+    core_pipe #(.HAZARD_UNIT(HAZARD_UNIT), .LATE_REDIRECT(LATE_REDIRECT), .FWD_REG(FWD_REG), .BPRED(BPRED), .MEXT(MEXT), .MUL_PIPE(MUL_PIPE)) u_core (
         .clk(clk), .rst(rst),
         .imem_addr(imem_addr), .imem_req(imem_req), .imem_ready(1'b1), .imem_rdata(imem_rdata),
         .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata), .dmem_wstrb(dmem_wstrb),

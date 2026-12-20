@@ -82,17 +82,19 @@ async def corners_and_latency(dut):
     """Every operation on every pair of corner values; checks the cycle counts."""
     rng = random.Random(1)
     await setup(dut)
+    mul_cycles = 2 + int(dut.MUL_PIPE.value)
     for f3 in range(8):
         for a in CORNER:
             for b in CORNER:
                 n = await run_one(dut, rng, f3, a, b)
                 if f3 < 4:
-                    assert n == 2, f"{NAMES[f3]} took {n} cycles, expected 2"
+                    assert n == mul_cycles, f"{NAMES[f3]} took {n} cycles, expected {mul_cycles}"
                 elif b == 0 or (f3 in (4, 6) and a == 0x80000000 and b == 0xFFFFFFFF):
                     assert n == 3, f"{NAMES[f3]} special case took {n} cycles, expected 3"
                 else:
                     assert n == 35, f"{NAMES[f3]} took {n} cycles, expected 35"
-    dut._log.info(f"PASS: {8 * len(CORNER) ** 2} corner cases; multiply 2 cycles, divide 35")
+    dut._log.info(f"PASS: {8 * len(CORNER) ** 2} corner cases; "
+                  f"multiply {mul_cycles} cycles, divide 35")
 
 
 @cocotb.test()

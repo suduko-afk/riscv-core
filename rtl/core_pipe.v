@@ -29,8 +29,8 @@
 //
 // MEXT=1 (stretch goal B, the default): the M extension. MUL/MULH/MULHSU/MULHU
 // and DIV/DIVU/REM/REMU run in muldiv.v next to the ALU in EX. The
-// instruction stays in EX until the unit is ready (multiply: 1 stall cycle,
-// divide: 34): PC, IF/ID and ID/EX hold, and bubbles go into MEM, so the
+// instruction stays in EX until the unit is ready (multiply: 1 + MUL_PIPE
+// stall cycles, 3 by default; divide: 34): PC, IF/ID and ID/EX hold, and bubbles go into MEM, so the
 // older instructions drain normally. muldiv copies its operands in the first
 // cycle, when the forwarding muxes are still correct for this instruction.
 // The result then goes down the pipeline like an ALU result and is forwarded
@@ -48,7 +48,8 @@ module core_pipe #(
     parameter        FWD_REG       = 1,
     parameter        BPRED         = 1,
     parameter        BTB_ENTRIES   = 16,
-    parameter        MEXT          = 1
+    parameter        MEXT          = 1,
+    parameter        MUL_PIPE      = 2      // MEXT: multiplier pipelining (muldiv.v); stalls = 1 + MUL_PIPE
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -216,7 +217,7 @@ module core_pipe #(
     wire        md_ready;
     wire [31:0] md_result;
     generate if (MD) begin : g_md
-        muldiv u_md (
+        muldiv #(.MUL_PIPE(MUL_PIPE)) u_md (
             .clk(clk), .rst(rst), .req(md_req), .funct3(ex_funct3),
             .a(fwd_a), .b(fwd_b), .ack(md_ready && !mem_busy),
             .ready(md_ready), .result(md_result)
