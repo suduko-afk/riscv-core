@@ -2,7 +2,11 @@
 
 Every register write the core makes (pc, rd, value) must equal the model's,
 in the same order. The first difference fails the test and names the
-instruction. Used by test_soc_sc.py and test_soc_pipe.py.
+instruction. Every trap the core takes (pc, mcause) must equal the model's
+too (stretch goal C); a core without CSRs (or a program without a trap
+handler) must take none. Register writes whose value depends on timing
+(cycle counters, time, mip: listed by the model in `nondet`) are compared by
+pc and rd only. Used by test_soc_sc.py and test_soc_pipe.py.
 """
 import json
 import os
@@ -93,6 +97,7 @@ async def run_and_compare(dut, rf_write, trap_pc, events=None, final_stats=None)
     except Trap as e:
         assert False, f"the ISA model itself trapped, so the program is wrong: {e}"
     expected = ref.trace
+    exp_traps = [(pc, cause) for pc, cause, _ in ref.traps]
     timeout = 20 * ref.count + 5000            # generous: slow memory, tiny caches
     timeout += 20_000 * len(ref.uart)          # each UART byte takes ~4,340 cycles
 
@@ -105,6 +110,11 @@ async def run_and_compare(dut, rf_write, trap_pc, events=None, final_stats=None)
 
     core = dut.u_core
     got = []
+    traps = []
+    try:
+        cause_sig = core.trap_cause             # cores with CSRs
+    except AttributeError:
+        cause_sig = None
     counts = {}
     for cycle in range(timeout):
         # Mid-cycle: all signals have settled, and the register write we
@@ -117,15 +127,24 @@ async def run_and_compare(dut, rf_write, trap_pc, events=None, final_stats=None)
                 counts[name] = counts.get(name, 0) + (1 if on else 0)
         if val(dut.trap) != 0:
             pc = trap_pc(core)
-            save_traces(prog, got, expected)
-            assert False, (f"trap (illegal instruction or misaligned access) "
-                           f"at pc={hx(pc)}: {disasm(prog, pc)}")
+            cause = val(cause_sig) if cause_sig is not None else None
+            k = len(traps)
+            traps.append((pc, cause))
+            want = exp_traps[k] if k < len(exp_traps) else None
+            if want is None or pc != want[0] or (cause is not None and cause != want[1]):
+                save_traces(prog, got, expected)
+                c = "" if cause is None else f", mcause {cause:#x}"
+                assert False, (f"trap #{k} at pc={hx(pc)}{c}: {disasm(prog, pc)}\n"
+                               f"  model: " + (f"trap at pc={want[0]:#x}, mcause {want[1]:#x}"
+                                              if want else "no more traps"))
         w = rf_write(core)
         if w is None:
             continue
         got.append(w)
         i = len(got) - 1
         exp = expected[i] if i < len(expected) else None
+        if exp and i in ref.nondet and w[:2] == exp[:2]:
+            continue                            # timing-dependent value: any is fine
         if w != exp:
             save_traces(prog, got, expected)
             assert False, (
@@ -142,6 +161,8 @@ async def run_and_compare(dut, rf_write, trap_pc, events=None, final_stats=None)
     res = val(dut.result)
     assert len(got) == len(expected), (
         f"core made {len(got)} register writes, model made {len(expected)}")
+    assert len(traps) == len(exp_traps), (
+        f"core took {len(traps)} traps, model took {len(exp_traps)}")
     assert res == ref_result, f"core reported {hx(res)}, model reported {ref_result:#x}"
     assert res == 1, f"program reported FAIL: code / source line {res >> 1} (tohost={res:#x})"
     params = os.environ.get("PARAMS", "").strip()   # e.g. "ICACHE_BYTES=256 ..."

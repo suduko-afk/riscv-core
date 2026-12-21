@@ -36,6 +36,17 @@
 // The result then goes down the pipeline like an ALU result and is forwarded
 // from MEM and WB as usual. MEXT=0: those encodings are illegal (RV32I).
 //
+// ZICSR=1 (stretch goal C, the default): CSRs and machine-mode traps
+// (docs/spec.md). The commit point is MEM: exceptions found in ID (illegal,
+// ECALL, EBREAK) or EX (jump to a misaligned target) travel with the
+// instruction, and in MEM it either commits or traps, together with a
+// misaligned load/store found there. A trap saves mepc/mcause/mtval in csr.v,
+// flushes the younger instructions in IF, ID and EX and fetches from mtvec;
+// the trapping instruction writes nothing. CSR instructions read and write in
+// MEM; their result reaches the register file through WB like load data, so
+// the next instruction waits one cycle if it needs it (the load-use stall).
+// MRET also acts in MEM. ZICSR=0: SYSTEM instructions are illegal (RV32IM).
+//
 // Memory stalls (Phase 4, for caches; tie imem_ready/dmem_ready to 1 for
 // plain RAM):
 //   - imem_ready=0 (I-cache miss): PC holds, a bubble goes into ID
@@ -49,7 +60,8 @@ module core_pipe #(
     parameter        BPRED         = 1,
     parameter        BTB_ENTRIES   = 16,
     parameter        MEXT          = 1,
-    parameter        MUL_PIPE      = 2      // MEXT: multiplier pipelining (muldiv.v); stalls = 1 + MUL_PIPE
+    parameter        MUL_PIPE      = 2,     // MEXT: multiplier pipelining (muldiv.v); stalls = 1 + MUL_PIPE
+    parameter        ZICSR         = 1
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -64,13 +76,14 @@ module core_pipe #(
     output wire        dmem_req,      // MEM stage has a load or store
     input  wire        dmem_ready,    // ...and it completes this cycle
     input  wire [31:0] dmem_rdata,
-    output wire        trap          // illegal instruction or misaligned access
+    output wire        trap          // a trap is taken this cycle (the instruction in MEM)
 );
     localparam HZ = (HAZARD_UNIT != 0);
     localparam LR = (LATE_REDIRECT != 0) && HZ;    // needs the hazard unit
     localparam FR = (FWD_REG != 0);
     localparam BP = (BPRED != 0) && HZ;            // needs the flush logic
     localparam MD = (MEXT != 0);
+    localparam ZC = (ZICSR != 0);
 
     // =====================================================================
     // Pipeline registers (all written in the one always block at the end)
@@ -89,7 +102,10 @@ module core_pipe #(
     reg  [3:0]  ex_alu_op;
     reg  [1:0]  ex_a_sel, ex_wb_sel;
     reg         ex_b_imm, ex_reg_we, ex_mem_re, ex_mem_we;
-    reg         ex_is_branch, ex_is_jal, ex_is_jalr, ex_illegal;
+    reg         ex_is_branch, ex_is_jal, ex_is_jalr;
+    reg         ex_exc;                                    // ZICSR: exception found in ID
+    reg  [3:0]  ex_cause;                                  //   ...its mcause (mtval is in ex_imm)
+    reg         ex_is_csr, ex_csr_wr, ex_is_mret;          // ZICSR
     reg         ex_fa_mem, ex_fa_wb, ex_fb_mem, ex_fb_wb;  // FWD_REG: forwarding selects
     reg         ex_pred;                                   // BPRED: IF went to the target
     reg         ex_is_md;                                  // MEXT: multiply/divide
@@ -104,7 +120,11 @@ module core_pipe #(
     reg  [4:0]  mem_rd;
     reg  [2:0]  mem_funct3;
     reg  [1:0]  mem_wb_sel;
-    reg         mem_reg_we, mem_mem_re, mem_mem_we, mem_illegal;
+    reg         mem_reg_we, mem_mem_re, mem_mem_we;
+    reg         mem_exc;                                   // ZICSR: exception found in ID or EX
+    reg  [3:0]  mem_cause;
+    reg  [31:0] mem_tval;
+    reg         mem_is_csr, mem_csr_wr, mem_is_mret;
     // MEM/WB
     reg         wb_valid;
     reg  [31:0] wb_value;
@@ -148,6 +168,28 @@ module core_pipe #(
     wire [31:0] d_imm;
     immgen u_imm (.instr(id_instr), .imm(d_imm));
 
+    // ZICSR: SYSTEM instructions (the decoder calls them illegal).
+    wire [2:0]  id_f3     = id_instr[14:12];
+    wire        id_sys    = ZC && id_op == 7'b1110011;
+    wire        id_csr    = id_sys && id_f3 != 3'b000 && id_f3 != 3'b100;
+    wire        id_ecall  = id_sys && id_instr == 32'h0000_0073;
+    wire        id_ebreak = id_sys && id_instr == 32'h0010_0073;
+    wire        id_mret   = id_sys && id_instr == 32'h3020_0073;
+    wire        id_wfi    = id_sys && id_instr == 32'h1050_0073;   // a no-op for now
+    // CSRRW always writes; CSRRS/CSRRC only with rs1 (or zimm) != 0
+    wire        id_csr_wr = id_f3[1:0] == 2'b01 || id_rs1 != 5'd0;
+    wire        csr_exists;
+    wire        id_csr_ok = csr_exists && !(id_csr_wr && id_instr[31:30] == 2'b11);  // no write to read-only
+    wire        id_bad    = id_sys ? !((id_csr && id_csr_ok) || id_ecall || id_ebreak || id_mret || id_wfi)
+                                   : d_illegal;
+    wire        id_exc    = id_bad || id_ecall || id_ebreak;
+    wire [3:0]  id_cause  = id_bad ? 4'd2 : id_ecall ? 4'd11 : 4'd3;
+    // The immediate slot carries mtval for an exception, the CSR number for a CSR op.
+    wire [31:0] id_imm    = id_bad    ? id_instr :
+                            id_ebreak ? id_pc :
+                            id_sys    ? {{20{id_instr[31]}}, id_instr[31:20]} : d_imm;
+    wire        id_csr_go = id_csr && id_csr_ok;
+
     wire        mem_busy = dmem_req && !dmem_ready;   // D-side stall: freeze everything
     wire        rf_we    = wb_valid && wb_reg_we && !mem_busy;
     wire [31:0] rf_rdata1, rf_rdata2;
@@ -165,9 +207,11 @@ module core_pipe #(
     reg         redirect_q;
     reg  [31:0] target_q;
     wire        kill_ex = LR && redirect_q;
+    wire        exc_flush;              // ZICSR: trap or MRET in MEM (defined there)
 
-    // Load in EX, and the instruction in ID needs its result: wait one cycle.
-    wire load_use = HZ && id_valid && ex_valid && !kill_ex && ex_mem_re && (ex_rd != 5'd0) &&
+    // Load (or CSR read: also ready only after MEM) in EX, and the instruction
+    // in ID needs its result: wait one cycle.
+    wire load_use = HZ && id_valid && ex_valid && !kill_ex && (ex_mem_re || ex_is_csr) && (ex_rd != 5'd0) &&
                     ((uses_rs1 && ex_rd == id_rs1) || (uses_rs2 && ex_rd == id_rs2));
 
     // =====================================================================
@@ -228,23 +272,28 @@ module core_pipe #(
     end endgenerate
     wire        md_stall = md_req && !md_ready;     // hold IF, ID and EX; bubble into MEM
 
+    wire [31:0] ex_target   = ex_is_jalr ? {alu_y[31:1], 1'b0} : alu_y;
+
     wire taken;
     branch_cmp u_br (.a(fwd_a), .b(fwd_b), .funct3(ex_funct3), .taken(taken));
 
     // ex_taken: the PC really goes to ex_target. Without BPRED, IF always
     // guessed "not taken"; with it, IF guessed ex_pred (and for a branch or JAL
     // a BTB hit always holds this instruction's own, fixed target).
-    wire        ex_taken    = ex_is_jal || ex_is_jalr || (ex_is_branch && taken);
+    wire        ex_jumps    = ex_is_jal || ex_is_jalr || (ex_is_branch && taken);
+    // ZICSR: a jump to a target that is not 4-aligned traps (in MEM) instead of jumping.
+    wire        ex_misfetch = ZC && ex_jumps && ex_target[1];
+    wire        ex_taken    = ex_jumps && !ex_misfetch;
     wire        ex_guess    = BP && ex_pred;
     wire        ex_redirect = ex_valid && !kill_ex && (ex_taken != ex_guess);
-    wire [31:0] ex_target   = ex_is_jalr ? {alu_y[31:1], 1'b0} : alu_y;
     wire [31:0] ex_fix_pc   = ex_taken ? ex_target : ex_pc + 32'd4;   // where IF should be
 
     // BPRED: train the BTB with every branch and JAL as it leaves EX.
     bpred #(.ENTRIES(BTB_ENTRIES)) u_bp (
         .clk(clk), .rst(rst),
         .if_pc(pc), .pred_taken(bp_taken), .pred_target(bp_target),
-        .upd_valid(BP && ex_valid && !kill_ex && !mem_busy && (ex_is_branch || ex_is_jal)),
+        .upd_valid(BP && ex_valid && !kill_ex && !mem_busy && !exc_flush && !ex_misfetch &&
+                   (ex_is_branch || ex_is_jal)),
         .upd_pc(ex_pc), .upd_jump(ex_is_jal), .upd_taken(ex_taken), .upd_target(ex_target)
     );
     // What steers the PC this cycle: EX's decision now, or last cycle's (registered).
@@ -275,14 +324,54 @@ module core_pipe #(
         .wdata(lsu_wdata), .wstrb(lsu_wstrb),
         .rdata(dmem_rdata), .load_data(load_data), .misaligned(misaligned)
     );
+    // A load/store goes to memory only if this instruction does not trap.
+    wire        mem_misal = (mem_mem_re || mem_mem_we) && misaligned;
+    wire        mem_go    = mem_valid && !mem_exc && !misaligned;
     assign dmem_addr  = mem_alu_y;
     assign dmem_wdata = lsu_wdata;
-    assign dmem_wstrb = (mem_valid && mem_mem_we) ? lsu_wstrb : 4'b0000;
-    assign dmem_re    = mem_valid && mem_mem_re;
-    assign dmem_req   = mem_valid && (mem_mem_re || mem_mem_we);
-    assign trap       = mem_valid && (mem_illegal || ((mem_mem_re || mem_mem_we) && misaligned));
+    assign dmem_wstrb = (mem_go && mem_mem_we) ? lsu_wstrb : 4'b0000;
+    assign dmem_re    = mem_go && mem_mem_re;
+    assign dmem_req   = mem_go && (mem_mem_re || mem_mem_we);
 
-    wire [31:0] mem_value = (mem_wb_sel == 2'd1) ? load_data : mem_result;
+    // ---- commit point: trap, MRET, CSR access, instret (ZICSR) ----
+    // A trapping instruction makes no memory request, so mem_busy is 0 then.
+    wire        trap_take = mem_valid && (mem_exc || mem_misal);
+    wire [31:0] trap_cause = {28'd0, mem_exc ? mem_cause : (mem_mem_re ? 4'd4 : 4'd6)};
+    wire [31:0] trap_tval  = mem_exc ? mem_tval : mem_alu_y;   // misaligned: the address
+    wire        mret_take = ZC && mem_valid && mem_is_mret;
+    assign      exc_flush = trap_take || mret_take;           // redirect from MEM
+    assign      trap      = trap_take;
+
+    wire [31:0] csr_rdata, mepc;
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [31:0] mtvec;                  // MODE (bit 0) matters for interrupts only
+    /* verilator lint_on UNUSEDSIGNAL */
+    wire        csr_we = ZC && mem_valid && mem_is_csr && mem_csr_wr && !mem_exc;
+    generate if (ZC) begin : g_csr
+        /* verilator lint_off UNUSEDSIGNAL */
+        wire        st_mie;
+        wire [31:0] mie_v, mip_v;
+        /* verilator lint_on UNUSEDSIGNAL */
+        csr u_csr (
+            .clk(clk), .rst(rst),
+            .addr(mem_alu_y[11:0]), .rdata(csr_rdata),
+            .we(csr_we), .op(mem_funct3[1:0]), .src(mem_store_data),
+            .chk_addr(id_instr[31:20]), .chk_ok(csr_exists),
+            .trap(trap_take), .trap_pc(mem_pc), .trap_cause(trap_cause), .trap_tval(trap_tval),
+            .mret(mret_take), .instret_inc(mem_valid && !trap_take && !mem_busy),
+            .irq_soft(1'b0), .irq_timer(1'b0), .irq_ext(1'b0), .mtime(64'd0),
+            .mtvec_o(mtvec), .mepc_o(mepc), .mstatus_mie(st_mie), .mie_o(mie_v), .mip_o(mip_v)
+        );
+    end else begin : g_no_csr
+        assign csr_rdata  = 32'd0;
+        assign mtvec      = 32'd0;
+        assign mepc       = 32'd0;
+        assign csr_exists = 1'b0;
+    end endgenerate
+    wire [31:0] exc_pc = trap_take ? {mtvec[31:2], 2'b00} : mepc;  // direct mode for exceptions
+
+    wire [31:0] mem_value = mem_is_csr ? csr_rdata :
+                            (mem_wb_sel == 2'd1) ? load_data : mem_result;
 
     // =====================================================================
     // Sequential: PC and the four pipeline registers
@@ -328,19 +417,23 @@ module core_pipe #(
                 ex_rd        <= id_rd;
                 ex_rdata1    <= rf_rdata1;
                 ex_rdata2    <= rf_rdata2;
-                ex_imm       <= d_imm;
+                ex_imm       <= id_imm;
                 ex_funct3    <= id_instr[14:12];
-                ex_alu_op    <= d_alu_op;
-                ex_a_sel     <= d_a_sel;
-                ex_b_imm     <= d_b_imm;
-                ex_wb_sel    <= d_wb_sel;
-                ex_reg_we    <= d_reg_we;
+                ex_alu_op    <= d_alu_op;                     // CSR: 0 + imm = the CSR number
+                ex_a_sel     <= id_sys ? 2'd2 : d_a_sel;
+                ex_b_imm     <= d_b_imm || id_sys;
+                ex_wb_sel    <= id_csr_go ? 2'd1 : d_wb_sel;   // CSR value: like load data
+                ex_reg_we    <= d_reg_we || id_csr_go;
                 ex_mem_re    <= d_mem_re;
                 ex_mem_we    <= d_mem_we;
                 ex_is_branch <= d_is_branch;
                 ex_is_jal    <= d_is_jal;
                 ex_is_jalr   <= d_is_jalr;
-                ex_illegal   <= d_illegal;
+                ex_exc       <= id_exc;
+                ex_cause     <= id_cause;
+                ex_is_csr    <= id_csr_go;
+                ex_csr_wr    <= id_csr_wr;
+                ex_is_mret   <= id_mret;
                 ex_pred      <= id_pred;
                 ex_pred_target <= id_pred_target;
                 ex_is_md     <= d_is_md;
@@ -356,20 +449,35 @@ module core_pipe #(
             mem_rd         <= ex_rd;
             mem_alu_y      <= alu_y;
             mem_result     <= ex_result;
-            mem_store_data <= fwd_b;
+            // CSR source: zimm (CSRRxI) or rs1, else the store data (rs2)
+            mem_store_data <= !ex_is_csr ? fwd_b : ex_funct3[2] ? {27'd0, ex_rs1} : fwd_a;
             mem_funct3     <= ex_funct3;
             mem_wb_sel     <= ex_wb_sel;
             mem_reg_we     <= ex_reg_we;
             mem_mem_re     <= ex_mem_re;
             mem_mem_we     <= ex_mem_we;
-            mem_illegal    <= ex_illegal;
+            mem_exc        <= ex_exc || ex_misfetch;
+            mem_cause      <= ex_exc ? ex_cause : 4'd0;
+            mem_tval       <= ex_misfetch ? ex_target : ex_imm;
+            mem_is_csr     <= ex_is_csr;
+            mem_csr_wr     <= ex_csr_wr;
+            mem_is_mret    <= ex_is_mret;
 
             // ---- MEM/WB ----
             wb_valid  <= mem_valid;
             wb_pc     <= mem_pc;
             wb_rd     <= mem_rd;
-            wb_reg_we <= mem_reg_we;
+            wb_reg_we <= mem_reg_we && !trap_take;   // a trapping instruction writes nothing
             wb_value  <= mem_value;
+
+            // ---- ZICSR: trap or MRET in MEM: flush IF, ID, EX; go to mtvec / mepc ----
+            if (exc_flush) begin
+                pc         <= exc_pc;
+                id_valid   <= 1'b0;
+                ex_valid   <= 1'b0;
+                mem_valid  <= 1'b0;
+                redirect_q <= 1'b0;
+            end
         end
     end
 
@@ -380,16 +488,22 @@ module core_pipe #(
     // stops the simulation with $fatal. p_* = the value one cycle earlier.
     // =====================================================================
     reg        p_ok, p_load_use, p_flush, p_mem_busy, p_if_bubble, p_lr_kill, p_md_wait;
+    reg        p_exc_flush, p_trap;
+    reg [31:0] p_exc_pc;
     reg        p_id_valid, p_ex_valid, p_mem_valid, p_wb_valid;
     reg [31:0] p_pc, p_id_pc, p_id_instr, p_target, p_ex_pc, p_mem_alu_y, p_wb_value;
     always @(posedge clk) begin
         p_ok        <= !rst;
-        p_load_use  <= lu_stall;
-        p_flush     <= flush;
+        // (a trap or MRET in MEM overrides every other stall or redirect)
+        p_load_use  <= lu_stall && !exc_flush;
+        p_flush     <= flush && !exc_flush;
         p_mem_busy  <= mem_busy;
-        p_if_bubble <= if_bubble && !load_use && !mem_busy;
-        p_lr_kill   <= lr_kill;
-        p_md_wait   <= md_wait;
+        p_if_bubble <= if_bubble && !load_use && !mem_busy && !exc_flush;
+        p_lr_kill   <= lr_kill && !exc_flush;
+        p_md_wait   <= md_wait && !exc_flush;
+        p_exc_flush <= exc_flush;
+        p_exc_pc    <= exc_pc;
+        p_trap      <= trap_take;
         p_id_valid  <= id_valid;
         p_ex_valid  <= ex_valid;
         p_mem_valid <= mem_valid;
@@ -448,6 +562,14 @@ module core_pipe #(
                 else $fatal(1, "SVA: memory request from a bubble");
             assert (pc[1:0] == 2'b00)
                 else $fatal(1, "SVA: misaligned fetch address %h", pc);
+            // ZICSR: a trapping instruction touches neither memory nor a CSR, and
+            // a trap or MRET never comes with a memory stall or a late redirect.
+            if (trap_take) begin
+                assert (!dmem_req && dmem_wstrb == 4'b0000 && !csr_we)
+                    else $fatal(1, "SVA: trapping instruction accessed memory or a CSR (pc %h)", mem_pc);
+            end
+            assert (!(exc_flush && (mem_busy || redirect_q)))
+                else $fatal(1, "SVA: trap/MRET with a memory stall or a pending redirect (pc %h)", mem_pc);
         end
         if (!rst && p_ok) begin
             // A stalled stage holds its value, and a bubble goes into EX.
@@ -478,6 +600,16 @@ module core_pipe #(
                     else $fatal(1, "SVA: front of the pipeline moved during a muldiv stall (pc %h)", p_ex_pc);
                 assert (!mem_valid)
                     else $fatal(1, "SVA: no bubble in MEM during a muldiv stall (pc %h)", p_ex_pc);
+            end
+            // ZICSR: after a trap or MRET, IF/ID/EX/MEM are empty, the PC is the
+            // handler (or mepc), and the trapping instruction wrote no register.
+            if (p_exc_flush) begin
+                assert (!id_valid && !ex_valid && !mem_valid && pc == p_exc_pc)
+                    else $fatal(1, "SVA: younger instruction survived a trap/MRET, or pc %h != %h", pc, p_exc_pc);
+            end
+            if (p_trap) begin
+                assert (!(wb_valid && wb_reg_we))
+                    else $fatal(1, "SVA: trapping instruction writes x%0d", wb_rd);
             end
             // LATE_REDIRECT: the instruction behind the branch never reaches MEM.
             if (p_lr_kill) begin

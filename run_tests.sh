@@ -8,8 +8,9 @@
 #   5. M extension: sw/mext/*.S and random streams (tools/gen_mrandom.py), built
 #      for rv32im, on the pipelined SoCs (the single-cycle core is RV32I only)
 #   6. the official riscv-tests: rv32ui on every SoC, rv32um on the pipelined ones
-#   7. CSRs, traps, interrupts (stretch goal C, step 1: ISA model only so far):
-#      sw/csr/*.S and the official rv32mi tests on the model
+#   7. CSRs and traps (stretch goal C): sw/csr/traps.S and the official rv32mi
+#      tests on the pipelined SoCs; sw/csr/irq.S on the ISA model only (the
+#      SoCs get interrupts in step 3)
 # Prints one line each and ends with ALL GREEN or SOMETHING FAILED.
 cd "$(dirname "$0")"
 SOCS="soc_sc soc_pipe soc_cache soc_top"
@@ -139,34 +140,29 @@ suite() {
 suite rv32ui rv32i  "$SOCS"  "fence_i ma_data"
 suite rv32um rv32im "$MSOCS"
 
-# Stretch goal C, step 1: the ISA model on the CSR/trap/interrupt tests (the
-# RTL does not run them yet). Skipped on purpose: breakpoint (needs debug
-# triggers) and pmpaddr (needs PMP).
-iss_check() {           # iss_check <label> <hex>
-    local out
-    out=$(python3 tools/iss.py "$2" 2>&1 | head -1)
-    printf "%-16s %-18s %s\n" "$1" "ISA model" "$out"
-    case "$out" in "ISS PASS"*) ;; *) fail=1 ;; esac
-}
+# Stretch goal C: CSRs and traps on the pipelined SoCs (the single-cycle core
+# has no CSRs). irq.S needs the interrupt sources of step 3: ISA model only.
 for s in sw/csr/*.S; do
     n=$(basename "${s%.S}")
     if ! MARCH=rv32im_zicsr sw/build.sh "$s" > "sw/build/$n.log" 2>&1; then
         echo "csr $n: BUILD FAILED"; tail -5 "sw/build/$n.log"; fail=1; continue
     fi
-    iss_check "csr $n" "sw/build/$n.hex"
+    if [ "$n" = irq ]; then
+        out=$(python3 tools/iss.py "sw/build/$n.hex" 2>&1 | head -1)
+        printf "%-16s %-18s %s\n" "csr $n" "ISA model" "$out"
+        case "$out" in "ISS PASS"*) ;; *) fail=1 ;; esac
+        continue
+    fi
+    for soc in $MSOCS; do run "csr $n" "sw/build/$n.hex" $soc; done
 done
-if [ -d "$RVT/isa/rv32mi" ]; then
-    pass=0; total=0
-    for t in $(ls "$RVT/isa/rv32mi"/*.S | xargs -n1 basename | sed 's/\.S$//' | grep -vx -e breakpoint -e pmpaddr); do
-        total=$((total + 1))
-        if SUITE=rv32mi MARCH=rv32im_zicsr sw/build_rvtest.sh "$t" > "sw/build/rv32mi-$t.log" 2>&1 &&
-           python3 tools/iss.py "sw/build/rv32mi-$t.hex" | grep -q "ISS PASS"; then
-            pass=$((pass + 1))
-        else
-            echo "rv32mi $t on the ISA model FAILED"; fail=1
-        fi
-    done
-    printf "%-16s %-18s %s\n" "rv32mi suite" "ISA model" "$pass/$total passed"
-fi
+for v in "FWD_REG=0" "LATE_REDIRECT=0" "BPRED=0 LATE_REDIRECT=0"; do
+    [ -f sw/build/traps.hex ] && run "var traps" sw/build/traps.hex soc_pipe "PARAMS=$v"
+done
+[ -f sw/build/traps.hex ] && run "var traps" sw/build/traps.hex soc_cache "PARAMS=WBUF_DEPTH=0"
+for n in hazards fib bench mbench; do   # no CSRs at all (RV32IM only)
+    [ -f "sw/build/$n.hex" ] && run "var $n" "sw/build/$n.hex" soc_pipe "PARAMS=ZICSR=0"
+done
+# skipped on purpose: breakpoint (needs debug triggers), pmpaddr (needs PMP)
+suite rv32mi rv32im_zicsr "$MSOCS" "breakpoint pmpaddr"
 
 if [ $fail -eq 0 ]; then echo "ALL GREEN"; else echo "SOMETHING FAILED"; fi
