@@ -39,6 +39,8 @@ From Phase 4, the cache-to-memory side uses valid/ready handshakes
 | 0x1000_0004 | UART STATUS (bit 0 = busy, read-only) |
 | 0x1000_1000 | GPIO output register |
 | 0x1000_2000 | Test finisher ("tohost", simulation only): 1 = pass, anything else = fail |
+| 0x1000_3000 | IRQ_ACK (simulation only): the testbench drops `irq_ext` on a store here |
+| 0x0200_0000 - 0x0200_FFFF | CLINT: msip, mtimecmp, mtime (stretch goal C, below) |
 
 ## Latency and throughput targets
 - Phase 1 (single-cycle): CPI = 1
@@ -112,7 +114,9 @@ mcause, mtval, MPIE = MIE, MIE = 0, pc = mtvec BASE (vectored mode: BASE +
 | external | 0x8000_000B | the SoC's `irq_ext` input pin (level) |
 
 Taken when mstatus.MIE = 1 and `mip & mie != 0`; priority external > software
-> timer. CLINT at the standard SiFive addresses, 32-bit accesses only:
+> timer. `irq_ext` is asynchronous, so the SoC passes it through a 2-flop
+synchronizer; `mip.MEIP` follows the pin 2 cycles late, and a handler of a
+level-triggered source must wait for MEIP to drop before MRET. CLINT at the standard SiFive addresses, 32-bit accesses only:
 
 | Address | Register |
 |---|---|
@@ -134,6 +138,14 @@ Taken when mstatus.MIE = 1 and `mip & mie != 0`; priority external > software
   before its memory request: it does not execute and mepc = its pc. When MEM
   holds a bubble (divide, cache miss) the interrupt waits for the next
   instruction.
+- **WFI** waits in MEM (the whole pipeline holds, like a memory stall) until
+  `mip & mie != 0`, even with MIE = 0. It is never interrupted itself: it
+  completes and the interrupt is taken on the next instruction (mepc =
+  WFI + 4), as the spec describes.
+- **Forward progress:** after an MRET, one instruction commits before the next
+  interrupt can be taken. Without this, an interrupt that returns faster than
+  the pipeline refills hits the same instruction for ever (found by the
+  interrupt-storm test, EXT_IRQ=seed:1:3).
 
 ### Verification plan
 - ISA model first: the official rv32mi tests (except `breakpoint`, which needs

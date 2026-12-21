@@ -18,7 +18,8 @@ module soc_cache #(
     output reg         done,
     output reg  [31:0] result,
     output wire [31:0] dbg_pc,
-    output wire        trap
+    output wire        trap,
+    input  wire        irq_ext       // external interrupt (asynchronous, active high)
 );
     wire [31:0] imem_addr, imem_rdata, dmem_addr, dmem_wdata, dmem_rdata;
     wire [3:0]  dmem_wstrb;
@@ -29,8 +30,23 @@ module soc_cache #(
         .imem_addr(imem_addr), .imem_req(imem_req), .imem_ready(imem_ready), .imem_rdata(imem_rdata),
         .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata), .dmem_wstrb(dmem_wstrb),
         .dmem_re(dmem_re), .dmem_req(dmem_req), .dmem_ready(dmem_ready), .dmem_rdata(dmem_rdata),
-        .trap(trap)
+        .trap(trap),
+        .irq_soft(irq_soft), .irq_timer(irq_timer), .irq_ext(irq_ext_sync[1]), .mtime(mtime)
     );
+
+    // ---- CLINT (timer + software interrupt) and the external interrupt pin ----
+    wire        sel_clint = (dmem_addr[31:16] == 16'h0200);   // 0x0200_0000 - 0x0200_FFFF
+    wire [31:0] clint_rdata;
+    wire        irq_soft, irq_timer;
+    wire [63:0] mtime;
+    clint u_clint (
+        .clk(clk), .rst(rst), .sel(sel_clint), .addr(dmem_addr[15:0]),
+        .we(dmem_wstrb != 4'b0000), .wdata(dmem_wdata), .rdata(clint_rdata),
+        .irq_soft(irq_soft), .irq_timer(irq_timer), .mtime(mtime)
+    );
+    reg [1:0] irq_ext_sync;                 // the pin is asynchronous: 2-flop synchronizer
+    always @(posedge clk) irq_ext_sync <= rst ? 2'b00 : {irq_ext_sync[0], irq_ext};
+
 
     // ---- instruction side ----
     wire                    im_req_valid, im_req_ready, im_resp_valid;
@@ -60,7 +76,7 @@ module soc_cache #(
         .mem_resp_valid(dm_resp_valid), .mem_resp_data(dm_resp_data)
     );
     assign dmem_ready = in_ram ? dc_ready : 1'b1;     // I/O completes at once
-    assign dmem_rdata = in_ram ? dc_rdata : 32'd0;
+    assign dmem_rdata = in_ram ? dc_rdata : sel_clint ? clint_rdata : 32'd0;
 
     // ---- optional write buffer between the D-cache and memory ----
     wire                    mm_req_valid, mm_req_ready, mm_req_we, mm_resp_valid;

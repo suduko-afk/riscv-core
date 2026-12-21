@@ -45,6 +45,7 @@ TOHOST = 0x1000_2000         # test finisher: 1 = pass, (n << 1) | 1 = fail
 UART_TX = 0x1000_0000        # write: send the low byte
 UART_STATUS = 0x1000_0004    # read: bit 0 = busy (always 0 here: the model is instant)
 GPIO = 0x1000_1000           # 8-bit output register, read/write
+IRQ_ACK = 0x1000_3000        # simulation only: the testbench drops irq_ext on a store here
 CLINT_MSIP = 0x0200_0000     # bit 0 = software interrupt pending
 CLINT_MTIMECMP = 0x0200_4000  # 64 bits (low word, then high word)
 CLINT_MTIME = 0x0200_BFF8    # 64 bits, counts clock cycles
@@ -210,6 +211,8 @@ class RV32I:
             self.gpio = value & 0xFF
             return
         if size == 4 and self._clint_store(addr, value):
+            return
+        if addr == IRQ_ACK:
             return
         self._check(addr, size, "store")
         self.mem[addr:addr + size] = value.to_bytes(size, "little")
