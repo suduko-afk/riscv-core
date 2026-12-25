@@ -301,12 +301,25 @@ module core_pipe #(
     wire [31:0] ex_fix_pc   = ex_taken ? ex_target : ex_pc + 32'd4;   // where IF should be
 
     // BPRED: train the BTB with every branch and JAL as it leaves EX.
+    // The update is registered (stretch goal C, step 4): it used to go straight
+    // from EX (forwarding -> ALU -> target -> misaligned check) into the BTB's
+    // write enable, the core's critical path. A branch now trains the BTB one
+    // cycle later, which costs nothing measurable in CPI.
+    reg         bp_upd_valid, bp_upd_jump, bp_upd_taken;
+    reg  [31:0] bp_upd_pc, bp_upd_target;
+    always @(posedge clk) begin
+        bp_upd_valid  <= !rst && BP && ex_valid && !kill_ex && !mem_busy && !exc_flush &&
+                         !ex_misfetch && (ex_is_branch || ex_is_jal);
+        bp_upd_pc     <= ex_pc;
+        bp_upd_jump   <= ex_is_jal;
+        bp_upd_taken  <= ex_taken;
+        bp_upd_target <= ex_target;
+    end
     bpred #(.ENTRIES(BTB_ENTRIES)) u_bp (
         .clk(clk), .rst(rst),
         .if_pc(pc), .pred_taken(bp_taken), .pred_target(bp_target),
-        .upd_valid(BP && ex_valid && !kill_ex && !mem_busy && !exc_flush && !ex_misfetch &&
-                   (ex_is_branch || ex_is_jal)),
-        .upd_pc(ex_pc), .upd_jump(ex_is_jal), .upd_taken(ex_taken), .upd_target(ex_target)
+        .upd_valid(bp_upd_valid),
+        .upd_pc(bp_upd_pc), .upd_jump(bp_upd_jump), .upd_taken(bp_upd_taken), .upd_target(bp_upd_target)
     );
     // What steers the PC this cycle: EX's decision now, or last cycle's (registered).
     wire        redirect    = LR ? redirect_q : ex_redirect;

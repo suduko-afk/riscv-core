@@ -2,12 +2,13 @@
 
 ![tests](https://github.com/suduko-afk/riscv-core/actions/workflows/tests.yml/badge.svg)
 
-A 5-stage pipelined **RV32IM** RISC-V core in Verilog (base integer ISA + the M
-multiply/divide extension), with direct-mapped I/D caches,
+A 5-stage pipelined **RV32IM_Zicsr** RISC-V core in Verilog (base integer ISA, the M
+multiply/divide extension, and machine-mode CSRs with precise traps and interrupts),
+with direct-mapped I/D caches,
 a memory-mapped **UART TX (115200 baud) and GPIO**, a C toolchain flow, and a
 self-checking verification environment: every register write of the RTL is compared
-against a Python golden ISA model. The core passes the official **riscv-tests rv32ui and
-rv32um** suites and prints **"Hello from RISC-V"** from a compiled C program, decoded from the
+against a Python golden ISA model. The core passes the official **riscv-tests rv32ui, rv32um
+and rv32mi** suites and prints **"Hello from RISC-V"** from a compiled C program, decoded from the
 UART pin in simulation. It is synthesized and placed-and-routed for a Lattice ECP5 FPGA
 with the open-source Yosys + nextpnr flow.
 
@@ -19,12 +20,12 @@ and the FPGA numbers come from place-and-route for a named device (see
 
 | | |
 |---|---|
-| ISA | RV32I (all 37 instructions; FENCE as a no-op; ECALL/EBREAK and misaligned accesses trap) + **M extension** (multiply on 4 DSP blocks, pipelined; divide 1 bit per cycle). The single-cycle reference core is RV32I only |
+| ISA | RV32I (all 37 instructions; FENCE as a no-op) + **M extension** (multiply on 4 DSP blocks, pipelined; divide 1 bit per cycle) + **Zicsr, machine-mode traps and interrupts** (precise exceptions, MRET, WFI, timer/software/external interrupts, vectored mtvec). The single-cycle reference core is RV32I only |
 | Pipeline | IF, ID, EX, MEM, WB; forwarding MEM->EX and WB->EX, WB->ID through the register file; 1-cycle load-use stall; 16-entry BTB + 2-bit branch predictor in IF, mispredictions corrected from EX |
-| Verification | Python ISA model compares **every register write**; riscv-tests rv32ui **41/41 on all 4 SoCs**, rv32um **8/8 on the 3 pipelined SoCs**; random M-instruction streams; directed hazard and write-buffer tests; SystemVerilog assertions; planted-bug checks |
+| Verification | Python ISA model compares **every register write**; riscv-tests rv32ui **41/41 on all 4 SoCs**, rv32um **8/8** and rv32mi **14/14 on the 3 pipelined SoCs**; random M-instruction streams; **lock-step co-simulation with random interrupts** (1,000+ interrupts per run, each checked to be precise); directed hazard and write-buffer tests; SystemVerilog assertions; planted-bug checks |
 | Performance | CPI **1.04** on a mixed benchmark; **77.9 MHz** median Fmax on ECP5-25F as RV32I (**74.7 MIPS**); the M extension makes a multiply/divide-heavy C benchmark **6.9x faster** for 6% of Fmax |
 | Memory system | direct-mapped I-cache and D-cache (write-through, no-write-allocate) + 2-entry write buffer, 16-byte lines, memory model with 10-cycle latency, valid/ready handshakes |
-| SoC | address decoder, 16 KB RAM, UART TX 8N1 @ 115200, 8-bit GPIO, test finisher |
+| SoC | address decoder, 16 KB RAM, UART TX 8N1 @ 115200, 8-bit GPIO, CLINT (mtime/mtimecmp/msip), external interrupt pin with a 2-flop synchronizer, test finisher |
 
 ## Block diagram
 
@@ -144,6 +145,39 @@ multiply/divide from libgcc) and `-march=rv32im`, GCC 14, ideal memory:
   MEM gets a bubble during every multiply/divide stall. Planted bugs (no bubble into
   MEM, IF not held) were caught.
 
+### CSRs, traps and interrupts (stretch goal) ([docs/spec.md](docs/spec.md#stretch-goal-c-csrs-traps-and-interrupts-spec-v02), [docs/csr.md](docs/csr.md))
+
+Machine mode only: Zicsr, ECALL/EBREAK, MRET, WFI, the M-mode CSRs and 64-bit
+`mcycle`/`minstret`, and a CLINT with timer and software interrupts at the standard
+SiFive addresses, plus an external interrupt pin.
+
+* **Precise traps, commit point in MEM.** Exceptions found in ID (illegal, ECALL,
+  EBREAK) or EX (jump to a misaligned target) travel with the instruction; in MEM it
+  either commits or traps, together with a misaligned load/store found there. A
+  trapping instruction writes no register, memory or CSR and does not count in
+  `minstret`; the three younger instructions are flushed. CSRs are read and written
+  in MEM too, so their result uses the load-use path.
+* **Interrupts** are taken on the instruction in MEM, before its memory request.
+  WFI holds the pipeline until an interrupt is pending.
+* **Lock-step co-simulation.** An instruction-level model cannot know when an
+  interrupt arrives or what a cycle counter reads, so the testbench steps the model
+  along with the RTL: each interrupt is injected into the model at the instruction
+  where the RTL took it (and the model checks it was enabled), timing-dependent
+  reads take the RTL's value, and everything else must match exactly. Random
+  programs run while the testbench raises the external interrupt at random times.
+* **Bug found by an interrupt storm:** with the interrupt coming back every 1-3
+  cycles, the same instruction was interrupted for ever. Fix: one instruction
+  commits after every MRET before the next interrupt.
+* **Planted bugs:** 12 across traps and interrupts; all 11 real ones caught (the 12th,
+  interrupting a WFI, turned out to be legal). `minstret` counting trapped
+  instructions was missed by every official rv32mi test and caught only by the
+  hand-written `sw/csr/traps.S`; an interrupted CSR instruction that still wrote its
+  CSR was missed until CSR accesses were added to the random programs.
+* **Cost** (`python3 tools/csr_table.py`): about +900 LUTs, mostly the 64-bit
+  counters. The first version lost ~7% of Fmax on a path from the forwarding muxes
+  through the new misaligned-jump check into the BTB's write enable; registering
+  the BTB update removed it at no CPI cost.
+
 ### Synthesis and the Phase 6 optimization ([docs/optimization.md](docs/optimization.md))
 
 Lattice ECP5 LFE5U-25F (CABGA256, speed 6), Yosys + nextpnr. The core is measured out of
@@ -226,8 +260,9 @@ catches it (it is also caught by an assertion).
   native x86 on a 179,000-instruction random program.
 * **Official tests:** riscv-tests **rv32ui, 41/41 on every SoC** (single-cycle,
   pipeline, caches, I/O). Skipped on purpose: `fence_i` (Zifencei not implemented) and
-  `ma_data` (misaligned accesses trap by design). **rv32um, 8/8** on the three
-  pipelined SoCs.
+  `ma_data` (misaligned accesses trap by design). **rv32um, 8/8** and **rv32mi, 14/14**
+  on the three pipelined SoCs (skipped: `breakpoint`, needs debug triggers;
+  `pmpaddr`, needs PMP).
 * **Block tests:** cocotb tests with Python models for the ALU (corner cases + 20,000
   random), register file, immediate generator, decoder (all 131,072 opcode/funct3/
   funct7 combinations), branch comparator, load/store unit, and the branch predictor (a Python model of the
@@ -278,7 +313,8 @@ catches it (it is also caught by an assertion).
 * The 16 KB RAM and the cache arrays are read asynchronously, which maps to LUT RAM.
   Real block RAM needs a synchronous read, i.e. a fetch stage that is one cycle
   longer; that is future work.
-* No CSRs or interrupts yet; the single-cycle reference core is RV32I only.
+* Machine mode only (no user/supervisor mode, no PMP); the single-cycle reference
+  core is RV32I only.
 * The divider produces 1 bit per cycle, so a divide holds the pipeline for 34 cycles.
 
 ## How to run
@@ -288,7 +324,7 @@ Tools: Ubuntu (WSL2 is fine), Icarus Verilog, Verilator, Python 3 with `cocotb` 
 the OSS CAD Suite (Yosys, nextpnr).
 
 ```bash
-./run_tests.sh                    # lint + block tests + every program on 4 SoCs + rv32ui + rv32um
+./run_tests.sh                    # lint + block tests + every program on 4 SoCs + rv32ui/um/mi + random interrupts
 python3 tools/cpi_table.py        # CPI breakdown         -> docs/cpi.md
 python3 tools/cache_table.py      # cache sizes            -> docs/cache.md
 syn/synth.sh core_pipe            # ECP5 synthesis, Fmax, critical path
@@ -297,6 +333,7 @@ python3 tools/bpred_study.py      # predictor estimate from the ISA model
 python3 tools/bpred_table.py      # predictor CPI + Fmax   -> docs/bpred.md
 python3 tools/results_table.py    # synthesis summary      -> docs/results.md
 python3 tools/mext_table.py --synth   # M extension speedup + cost -> docs/mext.md
+python3 tools/csr_table.py        # CSR/trap/interrupt cost -> docs/csr.md
 make -C tb BLOCK=soc_top HEX=$PWD/sw/build/hello.hex   # just "Hello from RISC-V"
 ```
 
@@ -306,10 +343,11 @@ every push.
 ## Repository layout
 
 ```
-rtl/    core_sc.v, core_pipe.v, alu, regfile, immgen, decoder, branch_cmp, lsu, muldiv,
+rtl/    core_sc.v, core_pipe.v, alu, regfile, immgen, decoder, branch_cmp, lsu, muldiv, csr, clint,
         icache, dcache, wbuf, bpred, mem_model, uart_tx, ram, soc_sc/soc_pipe/soc_cache/soc_top
 tb/     cocotb tests; soc_check.py = shared run-and-compare-with-the-model harness
-sw/     crt0.S + link.ld (bare-metal C), tests/*.S, c/*.c, io/hello.c, mext/*.S, rvtest/ (riscv-tests env)
+sw/     crt0.S + link.ld (bare-metal C), tests/*.S, c/*.c, io/hello.c, mext/*.S, csr/*.S,
+        rvtest/ and rvtest_m/ (riscv-tests environments: user-level and machine-mode)
 tools/  iss.py (golden model), table generators
 syn/    out-of-context wrappers and synth.sh (Yosys + nextpnr, ECP5)
 docs/   spec.md, measured tables, waveform
@@ -317,4 +355,4 @@ docs/   spec.md, measured tables, waveform
 
 ## Roadmap
 
-Synchronous-read fetch for block RAM; a faster divider (2 bits per cycle, early exit); CSRs and interrupts; 2-way set-associative D-cache.
+Synchronous-read fetch for block RAM; a faster divider (2 bits per cycle, early exit); user mode and PMP; 2-way set-associative D-cache.
